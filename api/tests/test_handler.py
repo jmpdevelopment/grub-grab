@@ -6,6 +6,7 @@ import boto3
 import pytest
 
 from grubgrab import handler
+from grubgrab.errors import ApiError
 from grubgrab.handler import handle, lambda_handler
 from grubgrab.store import Store
 
@@ -339,6 +340,16 @@ class TestRecipes:
             {"name": "Butter", "quantity": None, "unit": ""},
             {"name": "Jam", "quantity": 1.5, "unit": ""},
         ]
+
+    def test_servings_out_of_range_are_refused_before_anything_is_worked_out_from_them(self):
+        class Unconverted(Decimal):
+            def __int__(self):
+                raise AssertionError("converted before its range was checked")
+
+        for servings in (Unconverted(0), Unconverted(1001)):
+            with pytest.raises(ApiError) as refused:
+                handler._servings(servings)
+            assert refused.value.code == "servings_invalid"
 
     def test_ingredients_keep_a_known_aisle_and_drop_anything_else(self, store):
         r = create(
