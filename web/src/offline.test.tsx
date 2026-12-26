@@ -105,6 +105,7 @@ describe('opened with no signal', () => {
     const { state, user } = await openWithoutSignal({ recipes: [PASTA], items: [MILK] })
     await user.click(await screen.findByRole('checkbox'))
     await user.click(screen.getByRole('button', { name: 'New list (1)' }))
+    await user.click(tab(/List/))
     expect(await screen.findByRole('heading', { name: 'Shopping list' })).toBeInTheDocument()
     expect(rows()).toEqual(['Garlic', 'Spaghetti'])
     await user.click(tick('Garlic'))

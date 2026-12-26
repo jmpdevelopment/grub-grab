@@ -74,6 +74,9 @@ describe('local mode (no config.json)', () => {
     // Build the list from both.
     for (const box of screen.getAllByRole('checkbox')) await user.click(box)
     await user.click(screen.getByRole('button', { name: 'Make list (2)' }))
+    await waitFor(() => expect(tab(/List/)).toHaveTextContent('List (2)'))
+    expect(screen.getByRole('heading', { name: 'Recipes' })).toBeInTheDocument() // stays on the recipes
+    await user.click(tab(/List/))
     expect(screen.getByRole('heading', { name: 'Shopping list' })).toBeInTheDocument()
     expect(tab(/List/)).toHaveTextContent('List (2)')
     expect(screen.getByText('7 cloves')).toBeInTheDocument()
@@ -114,6 +117,21 @@ describe('local mode (no config.json)', () => {
     expect(screen.getByRole('heading', { name: 'Recipes' })).toBeInTheDocument()
     await user.click(screen.getByRole('alert'))
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['Add to list', 'List (3)'], // rice, spaghetti and garlic
+    ['New list (1)', 'List (2)'], // spaghetti and garlic
+  ])('stays on the recipes after "%s"', async (button, listTab) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const item = { id: 'i', name: 'Rice', quantity: 1, unit: 'kg', checked: false }
+    localStorage.setItem('gg.local', JSON.stringify({ recipes: [PASTA], items: [item] }))
+    const user = await renderApp()
+    await user.click(await screen.findByRole('checkbox'))
+    await user.click(screen.getByRole('button', { name: button }))
+    await waitFor(() => expect(tab(/List/)).toHaveTextContent(listTab))
+    await waitFor(() => expect(screen.queryByRole('button', { name: button })).not.toBeInTheDocument())
+    expect(screen.getByRole('heading', { name: 'Recipes' })).toBeInTheDocument()
   })
 
   it('cancels editing without saving', async () => {
@@ -383,7 +401,6 @@ describe('cloud mode', () => {
       const user = await renderApp()
       await user.click(within(await screen.findByText('Pasta').then((el) => el.closest('li')!)).getByRole('checkbox'))
       await user.click(screen.getByRole('button', { name: 'Make list (1)' }))
-      await user.click(tab(/Recipes/))
       expect(within(screen.getByRole('region', { name: 'To cook' })).getByText('Pasta')).toBeInTheDocument()
       expect(state.household.toCook).toEqual(['p'])
 
