@@ -10,6 +10,8 @@ Key layout:
                                               toCook (set of recipe ids picked for a list, until unticked)
   PK=HH#<id>           SK=RECIPE#<id>      -> title, servings, ingredients, notes
   PK=HH#<id>           SK=ITEM#<id>        -> name, quantity, unit, checked, recipes, aisle (if known)
+  PK=HH#<id>           SK=DONE#<id>        -> itemId, expiresAt (TTL) — a list change that went through, so the same
+                                              one sent again (its reply got lost) isn't counted twice
   PK=ACCESS            SK=REQ#<username>   -> email, name, status (pending/approved/declined), requestedAt
   PK=ACCESS            SK=NOTIFY           -> lastAt — at most one "new request" email per hour
   PK=HH#<id>           SK=AI#<yyyy-mm>     -> imports, expiresAt (TTL) — AI recipe imports this month
@@ -45,6 +47,8 @@ DECLINED_REQUEST_TTL = 365 * 24 * 3600  # a decline sticks for a year
 NOTIFY_EVERY_SECONDS = 3600
 _ACCESS = "ACCESS"
 IMPORT_JOB_TTL = 30 * 24 * 3600  # long enough for a problem report about the import to include its details
+
+DONE_TTL = 90 * 24 * 3600  # a phone may be offline for a while before it sends a change again
 
 
 def _strip_keys(item: dict) -> dict:
@@ -506,8 +510,49 @@ class Store:
         items = [_strip_keys(i) for i in self._query(f"HH#{household_id}", "ITEM#", ConsistentRead=consistent)]
         return sorted(items, key=lambda i: (i.get("checked", False), i.get("name", "").lower()))
 
-    def add_item(self, household_id: str, name: str, quantity: Decimal | None, unit: str, recipes=None) -> dict:
-        item_id = uuid.uuid4().hex
+    def _done_note(self, household_id: str, request_id: str, item_id: str | None = None) -> dict:
+        return {
+            "PK": f"HH#{household_id}",
+            "SK": f"DONE#{request_id}",
+            "itemId": item_id,
+            "expiresAt": self._now() + DONE_TTL,
+        }
+
+    def claim_change(self, household_id: str, request_id: str) -> bool:
+        """Note that this change is being made. False if it already was, by an earlier copy of the request."""
+        return self._put_if_absent(self._done_note(household_id, request_id))
+
+    def _change_once(self, household_id: str, request_id: str, item_id: str, change: dict) -> bool:
+        """Make a change and note it, both or neither. False if it's noted already or its condition fails."""
+        client = self.table.meta.client
+        note = {
+            "TableName": self.table.name,
+            "Item": self._done_note(household_id, request_id, item_id),
+            "ConditionExpression": "attribute_not_exists(PK)",
+        }
+        (action, details), = change.items()
+        try:
+            client.transact_write_items(
+                TransactItems=[{"Put": note}, {action: {"TableName": self.table.name, **details}}]
+            )
+            return True
+        except client.exceptions.TransactionCanceledException:
+            return False
+
+    def item_added_by(self, household_id: str, request_id: str) -> dict | None:
+        """What an earlier copy of this request added to: the item as it is now, or just its id if it's gone."""
+        pk = f"HH#{household_id}"
+        note = self.table.get_item(Key={"PK": pk, "SK": f"DONE#{request_id}"}, ConsistentRead=True).get("Item")
+        if not note:
+            return None
+        item = self.table.get_item(Key={"PK": pk, "SK": f"ITEM#{note['itemId']}"}, ConsistentRead=True).get("Item")
+        return _strip_keys(item) if item else {"id": note["itemId"]}
+
+    def add_item(
+        self, household_id: str, name: str, quantity: Decimal | None, unit: str, request_id: str | None = None
+    ) -> dict | None:
+        """Add an item, with the request's id as its own. None if that request already went through."""
+        item_id = request_id or uuid.uuid4().hex
         item = {
             "PK": f"HH#{household_id}",
             "SK": f"ITEM#{item_id}",
@@ -516,27 +561,27 @@ class Store:
             "quantity": quantity,
             "unit": unit or "",
             "checked": False,
-            "recipes": recipes or [],
+            "recipes": [],
         }
-        self.table.put_item(Item=item)
-        return _strip_keys(item)
+        put = {"Item": item, "ConditionExpression": "attribute_not_exists(PK)"}
+        return _strip_keys(item) if self._change_once(household_id, item_id, item_id, {"Put": put}) else None
 
-    def set_quantity(self, household_id: str, item: dict, quantity: Decimal | None, unit: str) -> dict | None:
-        """Change an unticked item's quantity. None if someone changed, ticked or removed it since it was read."""
-        try:
-            resp = self.table.update_item(
-                Key={"PK": f"HH#{household_id}", "SK": f"ITEM#{item['id']}"},
-                UpdateExpression="SET #q = :q, #u = :u",
-                ConditionExpression="checked = :no AND #q = :old_q AND #u = :old_u",
-                ExpressionAttributeNames={"#q": "quantity", "#u": "unit"},
-                ExpressionAttributeValues={
-                    ":q": quantity, ":u": unit, ":no": False, ":old_q": item["quantity"], ":old_u": item["unit"],
-                },
-                ReturnValues="ALL_NEW",
-            )
-        except self.table.meta.client.exceptions.ConditionalCheckFailedException:
-            return None
-        return _strip_keys(resp["Attributes"])
+    def set_quantity(
+        self, household_id: str, item: dict, quantity: Decimal | None, unit: str, request_id: str | None = None
+    ) -> dict | None:
+        """Change an unticked item's quantity. None if someone changed, ticked or removed it since it was read,
+        or if that request already went through."""
+        update = {
+            "Key": {"PK": f"HH#{household_id}", "SK": f"ITEM#{item['id']}"},
+            "UpdateExpression": "SET #q = :q, #u = :u",
+            "ConditionExpression": "checked = :no AND #q = :old_q AND #u = :old_u",
+            "ExpressionAttributeNames": {"#q": "quantity", "#u": "unit"},
+            "ExpressionAttributeValues": {
+                ":q": quantity, ":u": unit, ":no": False, ":old_q": item["quantity"], ":old_u": item["unit"],
+            },
+        }
+        changed = self._change_once(household_id, request_id or uuid.uuid4().hex, item["id"], {"Update": update})
+        return {**item, "quantity": quantity, "unit": unit} if changed else None
 
     def set_checked(self, household_id: str, item_id: str, checked: bool) -> dict | None:
         try:

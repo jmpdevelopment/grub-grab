@@ -604,11 +604,11 @@ class TestItems:
         call(store, "POST /list/items", body={"name": "Milk"})
         real, raced = store.set_quantity, []
 
-        def set_quantity(hh, item, quantity, unit):
+        def set_quantity(hh, item, quantity, unit, request_id):
             if not raced:
                 raced.append(True)
                 real(hh, item, Decimal(2), "")  # the other phone gets in first
-            return real(hh, item, quantity, unit)
+            return real(hh, item, quantity, unit, request_id)
 
         monkeypatch.setattr(store, "set_quantity", set_quantity)
         assert call(store, "POST /list/items", body={"name": "Milk"})[1]["quantity"] == 3
@@ -619,6 +619,75 @@ class TestItems:
         monkeypatch.setattr(store, "set_quantity", lambda *_: None)
         assert call(store, "POST /list/items", body={"name": "Milk"})[0] == 201
         assert len(call(store, "GET /list")[1]) == 2
+
+    # The app keeps changes made without a connection and sends them later. When a reply gets lost it can't
+    # tell whether the change went through, so it sends the same one again, with the same id.
+
+    def test_an_add_sent_again_is_counted_once(self, store):
+        first = {"id": "a" * 32, "name": "Milk", "quantity": 2}
+        status, item = call(store, "POST /list/items", body=first)
+        assert (status, item["id"]) == (201, "a" * 32)  # a new item gets the app's id
+        assert call(store, "POST /list/items", body=first) == (201, item)
+
+        more = {"id": "b" * 32, "name": "Milk", "quantity": 3}
+        status, total = call(store, "POST /list/items", body=more)
+        assert (total["id"], total["quantity"]) == ("a" * 32, 5)
+        assert call(store, "POST /list/items", body=more) == (201, total)
+        assert call(store, "GET /list")[1] == [total]
+
+    def test_an_add_sent_again_does_not_bring_back_a_removed_item(self, store):
+        body = {"id": "a" * 32, "name": "Milk"}
+        call(store, "POST /list/items", body=body)
+        call(store, "DELETE /list/items/{id}", path={"id": "a" * 32})
+        status, item = call(store, "POST /list/items", body=body)
+        assert (status, item["id"], item["name"]) == (201, "a" * 32, "Milk")
+        assert call(store, "GET /list")[1] == []
+
+    def test_an_add_that_cannot_be_settled_asks_to_try_again(self, store, monkeypatch):
+        monkeypatch.setattr(store, "add_item", lambda *_, **__: None)  # e.g. the same add arriving twice at once
+        assert call(store, "POST /list/items", body={"name": "Milk"})[0] == 503
+
+    @pytest.mark.parametrize("bad", ["", "short", "A" * 32, "a" * 33, 5, ["a" * 32]])
+    @pytest.mark.parametrize("route", ["POST /list/items", "POST /list/generate"])
+    def test_ids_from_the_app_are_checked(self, store, route, bad):
+        p = create(store, PASTA)
+        assert call(store, route, body={"id": bad, "name": "Milk", "recipeIds": [p["id"]]})[0] == 400
+        assert call(store, "GET /list")[1] == []
+
+    def test_a_list_made_twice_with_one_id_is_made_once(self, store):
+        p = create(store, PASTA)
+        body = {"id": "a" * 32, "recipeIds": [p["id"]], "mode": "append"}
+        made = call(store, "POST /list/generate", body=body)
+        assert call(store, "POST /list/generate", body=body) == made
+        spaghetti = next(i for i in made[1] if i["name"] == "Spaghetti")
+        assert spaghetti["quantity"] == 500
+
+    def test_replacing_a_list_keeps_what_the_person_had_not_seen(self, store):
+        """Someone at home adds things while a new list is made in a shop without a signal."""
+        p = create(store, PASTA)
+        _, seen = call(store, "POST /list/items", body={"name": "Old"})
+        call(store, "POST /list/items", body={"name": "Garlic", "quantity": 1, "unit": "cloves"})
+        _, ticked = call(store, "POST /list/items", body={"name": "Bread"})
+        call(store, "PATCH /list/items/{id}", path={"id": ticked["id"]}, body={"checked": True})
+        _, items = call(store, "POST /list/generate", body={"recipeIds": [p["id"]], "mode": "replace", "seen": [seen["id"]]})
+        amounts = {i["name"]: (i["quantity"], i["checked"]) for i in items}
+        assert "Old" not in amounts
+        assert amounts["Garlic"] == (4, False)
+        assert amounts["Bread"] == (None, True)
+
+    def test_remove_several(self, store):
+        ids = [call(store, "POST /list/items", body={"name": n})[1]["id"] for n in ("Milk", "Eggs", "Bread")]
+        assert call(store, "POST /list/remove", body={"ids": [ids[0], ids[1], ids[0], "gone"]}) == (204, None)
+        assert [i["name"] for i in call(store, "GET /list")[1]] == ["Bread"]
+
+    @pytest.mark.parametrize("ids", [None, "x", [], [1], [""], ["x" * 65], ["x"] * 501])
+    def test_remove_several_checks_the_ids(self, store, ids):
+        assert call(store, "POST /list/remove", body={"ids": ids})[0] == 400
+
+    def test_seen_ids_are_checked(self, store):
+        p = create(store, PASTA)
+        assert call(store, "POST /list/generate", body={"recipeIds": [p["id"]], "seen": "x"})[0] == 400
+        assert call(store, "POST /list/generate", body={"recipeIds": [p["id"]], "seen": []})[0] == 200
 
     def test_tick_and_untick(self, store):
         _, item = call(store, "POST /list/items", body={"name": "Milk"})

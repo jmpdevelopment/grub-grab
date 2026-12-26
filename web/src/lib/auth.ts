@@ -3,6 +3,7 @@
 import { AppError } from '../i18n/errors'
 import { en } from '../i18n/locales/en'
 import type { AppConfig } from './config'
+import { send } from './connection'
 
 const TOKENS_KEY = 'gg.tokens'
 const VERIFIER_KEY = 'gg.pkce'
@@ -55,7 +56,7 @@ function saveTokens(t: Tokens) {
 class TokenRejected extends AppError {}
 
 async function tokenRequest(cfg: AppConfig, params: Record<string, string>): Promise<Tokens> {
-  const res = await fetch(`${cfg.cognitoDomain}/oauth2/token`, {
+  const res = await send(`${cfg.cognitoDomain}/oauth2/token`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: cfg.clientId, ...params }),
@@ -166,13 +167,15 @@ export function forgetSession() {
   localStorage.removeItem(TOKENS_KEY)
 }
 
-export function currentEmail(): string | null {
-  const t = readTokens()
-  if (!t) return null
+function claims(): { sub?: string; email?: string } {
   try {
-    const payload = JSON.parse(atob(t.idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
-    return payload.email ?? null
+    return JSON.parse(atob(readTokens()!.idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
   } catch {
-    return null
+    return {} // signed out, or a malformed token
   }
 }
+
+export const currentEmail = (): string | null => claims().email ?? null
+
+/** Which account is signed in here: tells whose saved data is whose. */
+export const currentUser = (): string => claims().sub ?? claims().email ?? ''

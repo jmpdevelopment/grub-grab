@@ -2,6 +2,7 @@
 // api/src/grubgrab/feedback.py for what's kept). Reports made offline wait on this device and go when the
 // connection is back. Unexpected errors are reported by themselves, once per kind per session.
 import { AppError } from '../i18n/errors'
+import { isNoConnection } from './connection'
 import type { FeedbackBody } from '../types'
 import { journey, record } from './journey'
 
@@ -40,7 +41,7 @@ export function clientInfo(context: ReportContext): Record<string, string | bool
 }
 
 /** No connection (rather than the server saying no): worth keeping the report and trying again later. */
-const isOffline = (e: unknown) => !navigator.onLine || e instanceof TypeError || (e as Error)?.name === 'AuthRequiredError'
+const isOffline = (e: unknown) => !navigator.onLine || isNoConnection(e) || e instanceof TypeError || (e as Error)?.name === 'AuthRequiredError'
 
 function queued(): FeedbackBody[] {
   try {

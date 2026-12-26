@@ -16,6 +16,16 @@ export const en = {
   'signin.accountDeleted': 'Your account and its data have been deleted.',
 
   // ---- tabs ----------------------------------------------------------------------------
+  'offline.connectOnce': 'Connect to the internet once to load your list.',
+  'offline.tryAgain': 'Try again',
+  'offline.needsConnection': 'You need a connection for this. Try again when you have signal.',
+  'offline.saved': 'Offline. Changes to your list are saved on this phone.',
+  'offline.waiting': { one: 'Offline. {count} change will be sent when you have signal.', other: 'Offline. {count} changes will be sent when you have signal.' },
+  'offline.found': 'Found on this phone, added while you had no signal: {names}',
+  'offline.takeOver': 'Add to my household',
+  'offline.discard': 'Discard',
+  'offline.confirmSignOut': { one: '{count} change hasn’t been sent yet and will be lost if you sign out. Sign out anyway?', other: '{count} changes haven’t been sent yet and will be lost if you sign out. Sign out anyway?' },
+
   'tab.recipes': 'Recipes',
   'tab.list': 'List',
   'tab.settings': 'Settings',
@@ -218,6 +228,7 @@ export const en = {
   'tags.suggested': 'meat, chicken, fish, vegetarian, soup, pasta, salad, quick',
 
   // ---- errors: from the server (by code) and from the app itself --------------------------
+  'error.no_connection': 'No connection.',
   'error.unexpected': 'Something went wrong. Please try again.',
   'error.request_failed': 'Something went wrong ({status}). Please try again.',
   'error.bad_request': 'Something went wrong with that request. Please try again.',

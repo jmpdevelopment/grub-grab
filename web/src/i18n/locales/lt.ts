@@ -12,6 +12,26 @@ export const lt: Messages = {
   'signin.notApproved': 'Ši Google paskyra nepatvirtinta naudotis Grub Grab.',
   'signin.accountDeleted': 'Jūsų paskyra ir jos duomenys ištrinti.',
 
+  'offline.connectOnce': 'Kartą prisijunkite prie interneto, kad būtų įkeltas sąrašas.',
+  'offline.tryAgain': 'Bandyti dar kartą',
+  'offline.needsConnection': 'Tam reikia ryšio. Bandykite dar kartą, kai jis atsiras.',
+  'offline.saved': 'Nėra ryšio. Sąrašo pakeitimai saugomi šiame telefone.',
+  'offline.waiting': {
+    one: 'Nėra ryšio. {count} pakeitimas bus išsiųstas, kai ryšys atsiras.',
+    few: 'Nėra ryšio. {count} pakeitimai bus išsiųsti, kai ryšys atsiras.',
+    many: 'Nėra ryšio. {count} pakeitimo bus išsiųsta, kai ryšys atsiras.',
+    other: 'Nėra ryšio. {count} pakeitimų bus išsiųsta, kai ryšys atsiras.',
+  },
+  'offline.found': 'Šiame telefone rasta pridėta be ryšio: {names}',
+  'offline.takeOver': 'Pridėti prie namų ūkio',
+  'offline.discard': 'Atmesti',
+  'offline.confirmSignOut': {
+    one: '{count} pakeitimas dar neišsiųstas ir atsijungus dings. Vis tiek atsijungti?',
+    few: '{count} pakeitimai dar neišsiųsti ir atsijungus dings. Vis tiek atsijungti?',
+    many: '{count} pakeitimo dar neišsiųsta ir atsijungus dings. Vis tiek atsijungti?',
+    other: '{count} pakeitimų dar neišsiųsta ir atsijungus dings. Vis tiek atsijungti?',
+  },
+
   'tab.recipes': 'Receptai',
   'tab.list': 'Sąrašas',
   'tab.settings': 'Nustatymai',
@@ -205,6 +225,7 @@ export const lt: Messages = {
 
   'tags.suggested': 'mėsa, vištiena, žuvis, vegetariška, sriuba, makaronai, salotos, greita',
 
+  'error.no_connection': 'Nėra ryšio.',
   'error.unexpected': 'Kažkas nepavyko. Bandykite dar kartą.',
   'error.request_failed': 'Kažkas nepavyko ({status}). Bandykite dar kartą.',
   'error.bad_request': 'Su šia užklausa kažkas negerai. Bandykite dar kartą.',

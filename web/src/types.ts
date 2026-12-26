@@ -55,6 +55,9 @@ export interface ListItem {
   aisle?: string
 }
 
+/** What someone types to add an item by hand. */
+export type NewItem = Pick<ListItem, 'name' | 'quantity' | 'unit'>
+
 export interface Household {
   /** null until the user starts a household or joins one (cloud mode, first sign-in). */
   householdId: string | null
@@ -105,9 +108,12 @@ export interface Backend {
   updateRecipe(id: string, r: RecipeInput): Promise<Recipe>
   deleteRecipe(id: string): Promise<void>
   getList(): Promise<ListItem[]>
-  generateList(recipeIds: string[], mode: 'replace' | 'append'): Promise<ListItem[]>
-  addItem(item: Pick<ListItem, 'name' | 'quantity' | 'unit'>): Promise<ListItem>
+  /** `id` identifies the request, so one sent twice (its answer got lost) is made once. Replacing drops only the
+   * items in `seen`, so what someone else added meanwhile stays. */
+  generateList(recipeIds: string[], mode: 'replace' | 'append', id: string, seen: string[]): Promise<ListItem[]>
+  /** `id` identifies the request too, and becomes the item's own if it's a new one. */
+  addItem(item: NewItem, id: string): Promise<ListItem>
   setChecked(id: string, checked: boolean): Promise<ListItem>
   deleteItem(id: string): Promise<void>
-  clearList(onlyChecked: boolean): Promise<void>
+  removeItems(ids: string[]): Promise<void>
 }

@@ -121,6 +121,15 @@ Pull down from the top of any screen to refresh: it loads the other person's cha
 
 On first sign-in, the app asks whether to **join a household** with a code or **start a new one**. For two people, the first person starts one and opens **Settings**, which shows a 10-character invite code (e.g. `ABCDE-FGH23`). The second person signs in with their own Google account and enters that code on the welcome screen. Anyone can also switch household later under *Settings → Join a household*. Each account gets 5 join attempts per hour. **New code** in Settings replaces the code if it has leaked; people who already joined stay in.
 
+### Without a connection
+
+Once it has been opened online on a phone, the app also works with no signal, or one too weak to be useful:
+
+- **The shopping list works fully:** add, tick, remove, clear and move items, and make a list from saved recipes. Changes show at once, survive closing the app, and are sent the next time the app is open with a connection. Changes from other phones are kept: clearing or replacing the list only removes what was on it at the time.
+- **Recipes can be read.** Saving or deleting them, "Fill from link", and household and account settings need a connection, and a notification says so.
+
+How it fits together: `web/src/lib/sync.ts` keeps the last copy from the server and the changes it doesn't have yet, and shows the two together. Each change has an id, which the server notes when it makes the change, so one sent again after a lost reply isn't counted twice.
+
 **Cost:** at household scale this is effectively free. Everything is pay-per-request, and the Cognito, Lambda and DynamoDB free tiers cover it. Hard caps keep the worst case to a few dollars a day even if an approved account is abused: the database is capped at 100 writes and 300 reads per second, at most 5 copies of the API run at once, and each household can hold up to 500 recipes and 500 list items.
 
 ### Sign-up approval and alerts
@@ -176,8 +185,9 @@ Every route needs a Cognito access token (`Authorization: Bearer …`) and is sc
 | GET / POST | `/recipes` | list / create. A recipe is `{title, servings, notes, link, tags, ingredients}`; `link` must be an http(s) address; tags are lower-cased and de-duplicated, max 20 of 30 characters |
 | GET / PUT / DELETE | `/recipes/{id}` | |
 | GET | `/list` | shopping list items |
-| POST | `/list/generate` | `{recipeIds, mode: "replace" \| "append"}` |
-| POST | `/list/items` | add a manual item `{name, quantity, unit}`; if it is already listed and not ticked, its quantity goes up instead (no quantity counts as one) |
+| POST | `/list/generate` | `{recipeIds, mode: "replace" \| "append", id, seen}`. Optional: `id` (32 hex digits) makes a repeated request count once; `seen` limits what "replace" drops to these item ids |
+| POST | `/list/items` | add a manual item `{name, quantity, unit}`; if it is already listed and not ticked, its quantity goes up instead (no quantity counts as one). Optional `id` (32 hex digits): a repeated request counts once, and a new item gets it as its id |
+| POST | `/list/remove` | `{ids}`: remove these items |
 | PATCH | `/list/items/{id}` | `{checked}` |
 | DELETE | `/list/items/{id}` | |
 | DELETE | `/list` | clear (`?checked=true` clears only ticked items) |
@@ -205,4 +215,4 @@ cd infra && pytest -q tests && cdk synth -c googleClientId=dummy
 
 The Lambda functions get exactly the packages in `api/requirements.lock.txt` (pinned, with checksums). After changing `api/requirements.txt`, run `api/update-lock.sh`, check the diff and commit both.
 
-Quantity merging lives in `api/src/grubgrab/aggregate.py`, mirrored in `web/src/lib/aggregate.ts` for local mode. It converts g↔kg, ml↔l and tsp↔tbsp, and only adds quantities together when the ingredient name and unit family match.
+Quantity merging lives in `api/src/grubgrab/aggregate.py`, mirrored in `web/src/lib/aggregate.ts` for local mode and for changes made offline. It converts g↔kg, ml↔l and tsp↔tbsp, and only adds quantities together when the ingredient name and unit family match.
