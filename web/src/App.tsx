@@ -432,8 +432,9 @@ function GrubGrab() {
             onOpen={(r) => setEditing(r ?? 'new')}
             onMakeList={async (recipeIds, mode) => {
               setError(null)
-              // Refused: stay here, with the reason in the banner.
-              if ((await data.change({ type: 'generate', recipeIds, mode, seen: items.map((i) => i.id) })) !== 'refused') setTab('list')
+              const outcome = await data.change({ type: 'generate', recipeIds, mode, seen: items.map((i) => i.id) })
+              // A new list opens. Stay here after adding to one, or if refused (the banner says why).
+              if (mode === 'replace' && outcome !== 'refused') setTab('list')
             }}
             toCook={household?.toCook}
             onCooked={(recipe) => change({ type: 'cooked', recipeId: recipe.id })}

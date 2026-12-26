@@ -116,6 +116,17 @@ describe('local mode (no config.json)', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('stays on the recipes after "Add to list"', async () => {
+    const item = { id: 'i', name: 'Rice', quantity: 1, unit: 'kg', checked: false }
+    localStorage.setItem('gg.local', JSON.stringify({ recipes: [PASTA], items: [item] }))
+    const user = await renderApp()
+    await user.click(await screen.findByRole('checkbox'))
+    await user.click(screen.getByRole('button', { name: 'Add to list' }))
+    await waitFor(() => expect(tab(/List/)).toHaveTextContent('List (3)')) // rice, spaghetti and garlic
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Add to list' })).not.toBeInTheDocument())
+    expect(screen.getByRole('heading', { name: 'Recipes' })).toBeInTheDocument()
+  })
+
   it('cancels editing without saving', async () => {
     const user = await renderApp()
     await user.click(await screen.findByRole('button', { name: '+ New' }))
