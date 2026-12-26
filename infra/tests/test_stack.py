@@ -198,6 +198,11 @@ def test_google_is_the_only_sign_in_method(template):
     assert pool["AccountRecoverySetting"]["RecoveryMechanisms"] == [{"Name": "admin_only", "Priority": 1}]
 
 
+def test_password_sign_in_is_off(template):
+    # SupportedIdentityProviders only decides what the sign-in page offers; this is what Cognito's own API accepts.
+    assert only(template, "AWS::Cognito::UserPoolClient")["ExplicitAuthFlows"] == ["ALLOW_REFRESH_TOKEN_AUTH"]
+
+
 def test_google_provider(template):
     idp = only(template, "AWS::Cognito::UserPoolIdentityProvider")
     assert idp["ProviderName"] == "Google" and idp["ProviderType"] == "Google"
