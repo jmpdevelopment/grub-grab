@@ -1,6 +1,10 @@
 """The production deploy from GitHub Actions: when it may run, with which access, and with which settings."""
 
 import json
+import os
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -135,6 +139,61 @@ def test_deploy_checks_come_before_aws_access(workflow):
     assert position("git ls-remote") < aws  # an old run can't put an old version live
     assert position("check_settings.py") < aws
     assert aws < position("./deploy.sh")
+
+
+def steps_of(job):
+    return [(step.get("run", ""), step.get("uses", ""), step.get("with", {})) for step in job["steps"]]
+
+
+def test_the_website_is_built_without_aws_access(workflow):
+    """Its hundreds of build packages run in the `web` job; the deploy job only gets the finished files."""
+    (built,) = [w for _, uses, w in steps_of(workflow["jobs"]["web"]) if uses.startswith("actions/upload-artifact@")]
+    (fetched,) = [w for _, uses, w in steps_of(workflow["jobs"]["deploy"]) if uses.startswith("actions/download-artifact@")]
+    assert built["path"].rstrip("/") == fetched["path"].rstrip("/") == "web/dist"
+    assert built["name"] == fetched["name"] and built["if-no-files-found"] == "error"
+    runs = [run for run, _, _ in steps_of(workflow["jobs"]["deploy"])]
+    assert "./deploy.sh --built" in runs
+    assert not any("web" in run for run in runs)
+
+
+def test_what_runs_with_aws_access_is_locked(workflow):
+    runs = "\n".join(run for run, _, _ in steps_of(workflow["jobs"]["deploy"])) + (INFRA.parent / "deploy.sh").read_text()
+    assert "npm install" not in runs
+    for install in re.findall(r"pip install.*", runs):
+        assert install == "pip install --require-hashes -r infra/requirements.lock.txt"
+    lock = json.loads((INFRA / "package-lock.json").read_text())["packages"]
+    assert lock["node_modules/aws-cdk"]["integrity"]
+
+
+def test_ci_checks_the_tools_that_deploy(workflow):
+    runs = "\n".join(run for run, _, _ in steps_of(workflow["jobs"]["infra"]))
+    assert "npm install" not in runs
+    assert "pip install --require-hashes -r infra/requirements.lock.txt" in runs
+
+
+def test_actions_are_pinned_to_a_commit(workflow):
+    """A tag can be moved to other code; a commit can't."""
+    used = {uses for job in workflow["jobs"].values() for _, uses, _ in steps_of(job) if uses}
+    assert used and all(re.search(r"@[0-9a-f]{40}$", uses) for uses in used)
+
+
+@pytest.mark.parametrize("args, builds", [([], True), (["--built"], False)])
+def test_deploy_script_builds_the_website_unless_told_it_is_built(tmp_path, args, builds):
+    for folder in ("web", "infra", "bin"):
+        (tmp_path / folder).mkdir()
+    shutil.copy(INFRA.parent / "deploy.sh", tmp_path)
+    for tool in ("npm", "npx"):
+        stub = tmp_path / "bin" / tool
+        stub.write_text(f'#!/bin/sh\necho "$(basename "$PWD"): {tool} $*" >> "$LOG"\n')
+        stub.chmod(0o755)
+    log = tmp_path / "log"
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "LOG": str(log)}
+    subprocess.run([str(tmp_path / "deploy.sh"), *args, "-c", "x=y"], env=env, check=True, capture_output=True)
+    ran = log.read_text().splitlines()
+    assert ran == (["web: npm ci", "web: npm run build"] if builds else []) + [
+        "infra: npm ci --ignore-scripts",
+        "infra: npx --no-install cdk deploy --all --require-approval never -c x=y",
+    ]
 
 
 # ---- the AWS role ---------------------------------------------------------------------

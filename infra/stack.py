@@ -458,6 +458,9 @@ class GrubGrabStack(Stack):
             "WebClient",
             generate_secret=False,
             supported_identity_providers=[cognito.UserPoolClientIdentityProvider.GOOGLE],
+            # Without this, Cognito's own API also accepts passwords, whatever the sign-in page offers. Google sign-in
+            # uses none of these; naming one, even as off, leaves only refreshing a session.
+            auth_flows=cognito.AuthFlow(user_srp=False),
             prevent_user_existence_errors=True,
             enable_token_revocation=True,
             o_auth=cognito.OAuthSettings(

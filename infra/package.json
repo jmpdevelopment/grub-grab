@@ -1,0 +1,8 @@
+{
+  "name": "grub-grab-infra",
+  "private": true,
+  "description": "The CDK command line, pinned by package-lock.json",
+  "dependencies": {
+    "aws-cdk": "2.1152.0"
+  }
+}

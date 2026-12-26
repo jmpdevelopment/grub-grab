@@ -139,7 +139,7 @@ def _tags(value) -> list[str]:
 def _servings(value) -> int | None:
     if value is None or value == "":
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, Decimal)) or value != int(value) or not 1 <= value <= 1000:
+    if isinstance(value, bool) or not isinstance(value, (int, Decimal)) or not 1 <= value <= 1000 or value != int(value):
         raise ApiError(400, "servings_invalid", "Servings must be a whole number from 1 to 1000")
     return int(value)
 
