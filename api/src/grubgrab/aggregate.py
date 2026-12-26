@@ -78,6 +78,16 @@ def combine(entries: Iterable[dict]) -> list[dict]:
     return sorted(result, key=lambda i: normalise_name(i["name"]))
 
 
+def add_up(item: dict, added: dict) -> dict | None:
+    """The list item with the added one's quantity on top, or None if they don't share a name and unit family.
+
+    Without a quantity or unit ("milk") an item counts as one, so adding it again makes two.
+    """
+    counted = [{**i, "quantity": 1} if i.get("quantity") is None and not i.get("unit") else i for i in (item, added)]
+    total = combine(counted)
+    return total[0] if len(total) == 1 else None
+
+
 def aggregate(recipes: Iterable[dict]) -> list[dict]:
     """Flatten recipes' ingredients (tagged with the recipe title) and combine them."""
     return combine(

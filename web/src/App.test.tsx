@@ -835,6 +835,115 @@ describe('cloud mode', () => {
         expect(screen.getByText('Bread')).toBeInTheDocument()
         expect(screen.queryByRole('alert')).not.toBeInTheDocument()
       })
+
+      describe('changes made while the list is syncing', () => {
+        const MILK = { id: 'm1', name: 'Milk', quantity: null, unit: '', checked: false, recipes: [] }
+        const rows = () => screen.queryAllByRole('listitem').map((li) => li.textContent)
+
+        /** Holds a request's answer back until `release` is called; the server has already acted on it. */
+        function held() {
+          let release!: () => void
+          const gate = new Promise<void>((resolve) => (release = resolve))
+          const answer = async (res: Response) => {
+            await gate
+            return res
+          }
+          return { answer, release: () => act(async () => release()) }
+        }
+
+        async function openList(items: (typeof MILK)[], overrides: Parameters<typeof fakeApi>[1] = {}) {
+          const api = fakeApi({ items: structuredClone(items) }, overrides)
+          const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+          const { default: FreshApp } = await import('./App')
+          render(<FreshApp />)
+          await screen.findByText('No recipes yet.')
+          await user.click(tab(/List/))
+          return { ...api, user }
+        }
+        const poll = () => act(async () => vi.advanceTimersByTime(POLL_MS))
+
+        it('adding a listed item again updates its row, one add at a time', async () => {
+          const first = held()
+          let posts = 0
+          const { state, user } = await openList([], {
+            [`POST ${CFG.apiUrl}list/items`]: () => {
+              state.items = [{ ...MILK, quantity: ++posts }] // the server adds them up
+              const res = json(state.items[0], 201)
+              return posts === 1 ? first.answer(res) : res
+            },
+          })
+          await user.type(screen.getByPlaceholderText('Add an item, e.g. 2 lemons'), 'Milk{enter}Milk{enter}')
+          expect(posts).toBe(1) // sent together, neither would find the other to add up with
+          await first.release()
+          await waitFor(() => expect(rows()).toEqual([expect.stringContaining('Milk2')]))
+          expect(posts).toBe(2)
+          await user.click(screen.getByRole('button', { name: 'Remove Milk' }))
+          expect(rows()).toEqual([])
+        })
+
+        it('two items with the same name are ticked and removed separately', async () => {
+          const { state, user } = await openList([MILK, { ...MILK, id: 'm2', unit: 'pack' }])
+          await user.click(screen.getAllByRole('checkbox')[0])
+          expect(screen.getByText('1 to buy · 1 in the basket')).toBeInTheDocument()
+          await user.click(screen.getAllByRole('button', { name: 'Remove Milk' })[0])
+          expect(rows()).toHaveLength(1)
+          await user.click(screen.getByRole('button', { name: 'Remove Milk' }))
+          expect(rows()).toEqual([])
+          await waitFor(() => expect(state.items).toEqual([]))
+        })
+
+        it.each(['sync', 'refresh'])('an added item that a %s brings in first is listed once, and can be ticked and removed', async (how) => {
+          const post = held()
+          const { state, user } = await openList([MILK], {
+            [`POST ${CFG.apiUrl}list/items`]: () => {
+              const item = { ...MILK, id: 'm2' }
+              state.items.push(item)
+              return post.answer(json(item, 201))
+            },
+          })
+          await user.type(screen.getByPlaceholderText('Add an item, e.g. 2 lemons'), 'Milk{enter}')
+          if (how === 'sync') await poll()
+          else await user.click(screen.getByRole('button', { name: 'Refresh' }))
+          await post.release()
+          await waitFor(() => expect(rows()).toHaveLength(2))
+
+          await user.click(screen.getAllByRole('checkbox')[0])
+          expect(screen.getByText('1 to buy · 1 in the basket')).toBeInTheDocument()
+          await user.click(screen.getAllByRole('button', { name: 'Remove Milk' })[0])
+          await user.click(screen.getAllByRole('button', { name: 'Remove Milk' })[0])
+          expect(rows()).toEqual([])
+        })
+
+        it('an item whose removal failed is listed once, even if a refresh brought it back already', async () => {
+          const del = held()
+          const { user } = await openList([MILK], {
+            [`DELETE ${CFG.apiUrl}list/items/:id`]: () => del.answer(json({ error: 'down' }, 500)),
+          })
+          await user.click(screen.getByRole('button', { name: 'Remove Milk' }))
+          await user.click(screen.getByRole('button', { name: 'Refresh' }))
+          await waitFor(() => expect(rows()).toHaveLength(1))
+          await del.release()
+          await screen.findByRole('alert')
+          expect(rows()).toHaveLength(1)
+        })
+
+        it('an answer from before a change does not undo it', async () => {
+          const get = held()
+          const both = [MILK, { ...MILK, id: 'm2' }]
+          let hold = false
+          const { state, user } = await openList(both, {
+            [`GET ${CFG.apiUrl}list`]: () => (hold ? get.answer(json(both)) : json(both)),
+          })
+          hold = true
+          await poll()
+          await user.click(screen.getAllByRole('button', { name: 'Remove Milk' })[0])
+          await user.click(screen.getByRole('checkbox'))
+          await waitFor(() => expect(state.items).toMatchObject([{ id: 'm2', checked: true }]))
+          await get.release()
+          expect(rows()).toHaveLength(1)
+          expect(screen.getByRole('checkbox')).toBeChecked()
+        })
+      })
     })
   })
 })

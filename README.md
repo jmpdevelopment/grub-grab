@@ -177,7 +177,7 @@ Every route needs a Cognito access token (`Authorization: Bearer …`) and is sc
 | GET / PUT / DELETE | `/recipes/{id}` | |
 | GET | `/list` | shopping list items |
 | POST | `/list/generate` | `{recipeIds, mode: "replace" \| "append"}` |
-| POST | `/list/items` | add a manual item `{name, quantity, unit}` |
+| POST | `/list/items` | add a manual item `{name, quantity, unit}`; if it is already listed and not ticked, its quantity goes up instead (no quantity counts as one) |
 | PATCH | `/list/items/{id}` | `{checked}` |
 | DELETE | `/list/items/{id}` | |
 | DELETE | `/list` | clear (`?checked=true` clears only ticked items) |

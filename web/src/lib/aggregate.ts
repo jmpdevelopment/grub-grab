@@ -57,6 +57,13 @@ export function combine(entries: Entry[]): Aggregated[] {
     .sort((a, b) => normaliseName(a.name).localeCompare(normaliseName(b.name)))
 }
 
+/** The list item with the added one's quantity on top, or null if they don't share a name and unit family.
+ * Without a quantity or unit ("milk") an item counts as one, so adding it again makes two. */
+export function addUp(item: Entry, added: Entry): Aggregated | null {
+  const total = combine([item, added].map((i) => (i.quantity === null && !i.unit ? { ...i, quantity: 1 } : i)))
+  return total.length === 1 ? total[0] : null
+}
+
 /** Flatten recipes' ingredients (tagged with the recipe title) and combine them. */
 export function aggregate(recipes: { title?: string; ingredients?: Ingredient[] }[]): Aggregated[] {
   return combine(

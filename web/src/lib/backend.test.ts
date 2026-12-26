@@ -311,6 +311,28 @@ describe('LocalBackend', () => {
     expect(await b.getList()).toHaveLength(3)
   })
 
+  it.each([
+    [{ quantity: null, unit: '' }, { quantity: null, unit: '' }, { quantity: 2, unit: '' }], // no quantity means one
+    [{ quantity: 3, unit: '' }, { quantity: null, unit: '' }, { quantity: 4, unit: '' }],
+    [{ quantity: 500, unit: 'ml' }, { quantity: 1, unit: 'l' }, { quantity: 1.5, unit: 'l' }],
+    [{ quantity: null, unit: 'g' }, { quantity: 200, unit: 'g' }, { quantity: 200, unit: 'g' }],
+  ])('adding a listed item again adds up its quantity: %o + %o', async (first, second, total) => {
+    const b = new LocalBackend()
+    const milk = await b.addItem({ name: 'Milk', ...first })
+    const again = await b.addItem({ name: ' milk ', ...second })
+    expect(again).toEqual({ ...milk, ...total })
+    expect(await b.getList()).toEqual([again])
+  })
+
+  it("keeps units that don't add up and ticked items separate", async () => {
+    const b = new LocalBackend()
+    const ticked = await b.addItem({ name: 'Milk', quantity: null, unit: '' })
+    await b.setChecked(ticked.id, true)
+    await b.addItem({ name: 'Milk', quantity: null, unit: '' })
+    await b.addItem({ name: 'Milk', quantity: 1, unit: 'l' })
+    expect((await b.getList()).map((i) => [i.quantity, i.unit, i.checked])).toEqual([[null, '', false], [1, 'l', false], [null, '', true]])
+  })
+
   it('adds, ticks, deletes and clears items', async () => {
     const b = new LocalBackend()
     const milk = await b.addItem({ name: 'Milk', quantity: 1, unit: 'l' })
