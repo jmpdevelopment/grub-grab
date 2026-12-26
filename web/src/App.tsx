@@ -26,6 +26,10 @@ export const POLL_MS = 8000
 /** Returned by `guard` when the call failed (distinct from a call that succeeds with no data). */
 const FAILED = Symbol('failed')
 
+/** Take an item out before putting it (back) in: a sync may have brought it in already, and two rows with
+ * one id leave a copy on screen that can't be ticked or removed. */
+const without = (items: ListItem[], id: string) => items.filter((i) => i.id !== id)
+
 const byTitle = (a: Recipe, b: Recipe) => a.title.localeCompare(b.title)
 
 export default function App() {
@@ -139,6 +143,17 @@ function GrubGrab() {
     [cfg],
   )
 
+  // List changes under way, and how many there have been: a sync that overlaps one may have an answer from
+  // before it, which would undo it on screen.
+  const listChanges = useRef({ pending: 0, total: 0 })
+  const changeList = async <T,>(fn: () => Promise<T>): Promise<T | typeof FAILED> => {
+    listChanges.current.pending++
+    listChanges.current.total++
+    const result = await guard(fn)
+    listChanges.current.pending--
+    return result
+  }
+
   const refresh = useCallback(async () => {
     if (!backend) return
     await guard(async () => {
@@ -189,7 +204,14 @@ function GrubGrab() {
   useEffect(() => {
     if (backend?.mode !== 'cloud' || tab !== 'list') return
     const tick = () => {
-      if (document.visibilityState === 'visible') backend.getList().then(setItems, () => {})
+      const { pending, total } = listChanges.current
+      if (document.visibilityState !== 'visible' || pending > 0) return // the next tick catches up
+      backend.getList().then(
+        (list) => {
+          if (listChanges.current.total === total) setItems(list)
+        },
+        () => {},
+      )
     }
     const id = setInterval(tick, POLL_MS)
     document.addEventListener('visibilitychange', tick)
@@ -301,7 +323,7 @@ function GrubGrab() {
             hasList={items.length > 0}
             onOpen={(r) => setEditing(r ?? 'new')}
             onMakeList={async (ids, mode) => {
-              const list = await guard(() => b.generateList(ids, mode))
+              const list = await changeList(() => b.generateList(ids, mode))
               if (list === FAILED) return
               setItems(list)
               // The server keeps them under "To cook" too; show that without waiting for a refresh.
@@ -334,19 +356,19 @@ function GrubGrab() {
             onToggle={async (item) => {
               // Optimistic: tick instantly, roll back if the request fails.
               setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, checked: !item.checked } : i)))
-              if ((await guard(() => b.setChecked(item.id, !item.checked))) === FAILED)
+              if ((await changeList(() => b.setChecked(item.id, !item.checked))) === FAILED)
                 setItems((prev) => prev.map((i) => (i.id === item.id ? item : i)))
             }}
             onAdd={async (input) => {
-              const added = await guard(() => b.addItem(input))
-              if (added !== FAILED) setItems((prev) => [added, ...prev])
+              const added = await changeList(() => b.addItem(input))
+              if (added !== FAILED) setItems((prev) => [added, ...without(prev, added.id)])
             }}
             onDelete={async (item) => {
-              setItems((prev) => prev.filter((i) => i.id !== item.id))
-              if ((await guard(() => b.deleteItem(item.id))) === FAILED) setItems((prev) => [...prev, item])
+              setItems((prev) => without(prev, item.id))
+              if ((await changeList(() => b.deleteItem(item.id))) === FAILED) setItems((prev) => [...without(prev, item.id), item])
             }}
             onClear={async (onlyChecked) => {
-              if ((await guard(() => b.clearList(onlyChecked))) === FAILED) return
+              if ((await changeList(() => b.clearList(onlyChecked))) === FAILED) return
               setItems((prev) => (onlyChecked ? prev.filter((i) => !i.checked) : []))
             }}
           />
