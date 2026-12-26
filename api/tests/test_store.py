@@ -328,14 +328,14 @@ class TestDeleteUserData:
 
 class TestListWrites:
     def test_counts_and_batched_replace(self, store):
-        assert (store.count_recipes("h"), store.count_items("h")) == (0, 0)
+        assert (store.count_recipes("h"), len(store.list_items("h"))) == (0, 0)
         store.put_recipe("h", {"title": "Soup", "ingredients": []})
         old = store.add_item("h", "Milk", None, "")
         store.add_item("h", "Eggs", Decimal(6), "")
         store.replace_items("h", [old["id"]], [{"name": "Bread", "quantity": None, "unit": None, "recipes": None}])
         assert sorted(i["name"] for i in store.list_items("h")) == ["Bread", "Eggs"]
         assert store.list_items("h")[0]["unit"] == "" and store.list_items("h")[0]["recipes"] == []
-        assert (store.count_recipes("h"), store.count_items("h")) == (1, 2)
+        assert (store.count_recipes("h"), len(store.list_items("h"))) == (1, 2)
 
 
 class TestJoinAttempts:

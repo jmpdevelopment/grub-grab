@@ -407,9 +407,6 @@ class Store:
     def count_recipes(self, household_id: str) -> int:
         return len(self._query_prefix(household_id, "RECIPE#"))
 
-    def count_items(self, household_id: str) -> int:
-        return len(self._query_prefix(household_id, "ITEM#"))
-
     # ---- sign-up approval ---------------------------------------------------
 
     def request_access(self, username: str, email: str, name: str) -> tuple[str, bool]:
@@ -505,8 +502,8 @@ class Store:
 
     # ---- shopping list -------------------------------------------------------
 
-    def list_items(self, household_id: str) -> list[dict]:
-        items = [_strip_keys(i) for i in self._query_prefix(household_id, "ITEM#")]
+    def list_items(self, household_id: str, consistent: bool = False) -> list[dict]:
+        items = [_strip_keys(i) for i in self._query(f"HH#{household_id}", "ITEM#", ConsistentRead=consistent)]
         return sorted(items, key=lambda i: (i.get("checked", False), i.get("name", "").lower()))
 
     def add_item(self, household_id: str, name: str, quantity: Decimal | None, unit: str, recipes=None) -> dict:
@@ -523,6 +520,23 @@ class Store:
         }
         self.table.put_item(Item=item)
         return _strip_keys(item)
+
+    def set_quantity(self, household_id: str, item: dict, quantity: Decimal | None, unit: str) -> dict | None:
+        """Change an unticked item's quantity. None if someone changed, ticked or removed it since it was read."""
+        try:
+            resp = self.table.update_item(
+                Key={"PK": f"HH#{household_id}", "SK": f"ITEM#{item['id']}"},
+                UpdateExpression="SET #q = :q, #u = :u",
+                ConditionExpression="checked = :no AND #q = :old_q AND #u = :old_u",
+                ExpressionAttributeNames={"#q": "quantity", "#u": "unit"},
+                ExpressionAttributeValues={
+                    ":q": quantity, ":u": unit, ":no": False, ":old_q": item["quantity"], ":old_u": item["unit"],
+                },
+                ReturnValues="ALL_NEW",
+            )
+        except self.table.meta.client.exceptions.ConditionalCheckFailedException:
+            return None
+        return _strip_keys(resp["Attributes"])
 
     def set_checked(self, household_id: str, item_id: str, checked: bool) -> dict | None:
         try:

@@ -154,6 +154,9 @@ function GrubGrab() {
     return result
   }
 
+  // Adds go one at a time: two of the same item sent together wouldn't find each other to add up with.
+  const lastAdd = useRef<Promise<unknown>>(Promise.resolve())
+
   const refresh = useCallback(async () => {
     if (!backend) return
     await guard(async () => {
@@ -360,7 +363,9 @@ function GrubGrab() {
                 setItems((prev) => prev.map((i) => (i.id === item.id ? item : i)))
             }}
             onAdd={async (input) => {
-              const added = await changeList(() => b.addItem(input))
+              const adding = lastAdd.current.then(() => changeList(() => b.addItem(input))) // never rejects
+              lastAdd.current = adding
+              const added = await adding // a new item, or the listed one with its quantity added up
               if (added !== FAILED) setItems((prev) => [added, ...without(prev, added.id)])
             }}
             onDelete={async (item) => {

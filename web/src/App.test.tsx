@@ -862,10 +862,27 @@ describe('cloud mode', () => {
         }
         const poll = () => act(async () => vi.advanceTimersByTime(POLL_MS))
 
-        it('two items with the same name are ticked and removed separately', async () => {
-          const { state, user } = await openList([])
+        it('adding a listed item again updates its row, one add at a time', async () => {
+          const first = held()
+          let posts = 0
+          const { state, user } = await openList([], {
+            [`POST ${CFG.apiUrl}list/items`]: () => {
+              state.items = [{ ...MILK, quantity: ++posts }] // the server adds them up
+              const res = json(state.items[0], 201)
+              return posts === 1 ? first.answer(res) : res
+            },
+          })
           await user.type(screen.getByPlaceholderText('Add an item, e.g. 2 lemons'), 'Milk{enter}Milk{enter}')
-          await waitFor(() => expect(screen.getAllByText('Milk')).toHaveLength(2))
+          expect(posts).toBe(1) // sent together, neither would find the other to add up with
+          await first.release()
+          await waitFor(() => expect(rows()).toEqual([expect.stringContaining('Milk2')]))
+          expect(posts).toBe(2)
+          await user.click(screen.getByRole('button', { name: 'Remove Milk' }))
+          expect(rows()).toEqual([])
+        })
+
+        it('two items with the same name are ticked and removed separately', async () => {
+          const { state, user } = await openList([MILK, { ...MILK, id: 'm2', unit: 'pack' }])
           await user.click(screen.getAllByRole('checkbox')[0])
           expect(screen.getByText('1 to buy · 1 in the basket')).toBeInTheDocument()
           await user.click(screen.getAllByRole('button', { name: 'Remove Milk' })[0])

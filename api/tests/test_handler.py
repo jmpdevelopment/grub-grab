@@ -569,6 +569,57 @@ class TestItems:
     def test_add_validation(self, store, body, msg):
         assert error(store, "POST /list/items", body=body) == (400, msg)
 
+    @pytest.mark.parametrize(
+        "first, second, quantity, unit",
+        [
+            ({}, {}, 2, ""),  # no quantity means one
+            ({"quantity": 3}, {}, 4, ""),
+            ({}, {"quantity": 2}, 3, ""),
+            ({"quantity": 500, "unit": "ml"}, {"quantity": 1, "unit": "l"}, 1.5, "l"),
+            ({"unit": "g"}, {"quantity": 200, "unit": "g"}, 200, "g"),  # an unknown weight isn't one gram
+        ],
+    )
+    def test_adding_a_listed_item_again_adds_up_its_quantity(self, store, first, second, quantity, unit):
+        _, item = call(store, "POST /list/items", body={"name": "Milk", **first})
+        status, again = call(store, "POST /list/items", body={"name": " milk ", **second})
+        assert status == 201
+        assert again == {**item, "quantity": quantity, "unit": unit}
+        assert call(store, "GET /list")[1] == [again]
+
+    def test_adding_to_a_recipe_item_keeps_its_recipes(self, store):
+        p = create(store, PASTA)
+        call(store, "POST /list/generate", body={"recipeIds": [p["id"]]})
+        _, item = call(store, "POST /list/items", body={"name": "Spaghetti", "quantity": 500, "unit": "g"})
+        assert (item["quantity"], item["unit"], item["recipes"]) == (1, "kg", ["Pasta"])
+
+    def test_units_that_do_not_add_up_and_ticked_items_stay_separate(self, store):
+        _, ticked = call(store, "POST /list/items", body={"name": "Milk"})
+        call(store, "PATCH /list/items/{id}", path={"id": ticked["id"]}, body={"checked": True})
+        call(store, "POST /list/items", body={"name": "Milk"})
+        call(store, "POST /list/items", body={"name": "Milk", "quantity": 1, "unit": "l"})
+        items = call(store, "GET /list")[1]
+        assert sorted((i["quantity"] or 0, i["unit"], i["checked"]) for i in items) == [(0, "", False), (0, "", True), (1, "l", False)]
+
+    def test_someone_else_adding_the_same_item_meanwhile_is_counted(self, store, monkeypatch):
+        call(store, "POST /list/items", body={"name": "Milk"})
+        real, raced = store.set_quantity, []
+
+        def set_quantity(hh, item, quantity, unit):
+            if not raced:
+                raced.append(True)
+                real(hh, item, Decimal(2), "")  # the other phone gets in first
+            return real(hh, item, quantity, unit)
+
+        monkeypatch.setattr(store, "set_quantity", set_quantity)
+        assert call(store, "POST /list/items", body={"name": "Milk"})[1]["quantity"] == 3
+        assert len(call(store, "GET /list")[1]) == 1
+
+    def test_an_item_that_keeps_changing_is_added_as_its_own_row(self, store, monkeypatch):
+        call(store, "POST /list/items", body={"name": "Milk"})
+        monkeypatch.setattr(store, "set_quantity", lambda *_: None)
+        assert call(store, "POST /list/items", body={"name": "Milk"})[0] == 201
+        assert len(call(store, "GET /list")[1]) == 2
+
     def test_tick_and_untick(self, store):
         _, item = call(store, "POST /list/items", body={"name": "Milk"})
         path = {"id": item["id"]}
@@ -622,6 +673,7 @@ class TestLimits:
         monkeypatch.setattr(handler, "MAX_LIST_ITEMS", 1)
         assert call(store, "POST /list/items", body={"name": "Milk"})[0] == 201
         assert error(store, "POST /list/items", body={"name": "Eggs"}) == (409, "The list is full (1 items). Clear some to add more.")
+        assert call(store, "POST /list/items", body={"name": "Milk"})[1]["quantity"] == 2  # needs no extra row
 
     @pytest.mark.parametrize(
         "mode, extra_ingredients",

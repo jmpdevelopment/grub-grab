@@ -1,6 +1,6 @@
 import { AppError } from '../i18n/errors'
 import type { AccessRequest, Backend, FeedbackBody, Household, ImportedRecipe, ListItem, Recipe, RecipeInput } from '../types'
-import { aggregate, combine } from './aggregate'
+import { addUp, aggregate, combine } from './aggregate'
 import { aisleKey } from './aisles'
 import { getAccessToken } from './auth'
 import type { AppConfig } from './config'
@@ -248,6 +248,14 @@ export class LocalBackend implements Backend {
   }
   async addItem(item: Pick<ListItem, 'name' | 'quantity' | 'unit'>) {
     const d = this.load()
+    // Already on the list and not ticked: its quantity goes up instead, as the API does.
+    for (const listed of d.items.filter((i) => !i.checked)) {
+      const total = addUp(listed, item)
+      if (!total) continue
+      Object.assign(listed, { quantity: total.quantity, unit: total.unit })
+      this.save(d)
+      return listed
+    }
     const li = { ...item, id: uid(), checked: false, recipes: [] }
     d.items.push(li)
     this.save(d)

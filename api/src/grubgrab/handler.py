@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 import boto3
 
 from . import ai
-from .aggregate import aggregate, combine, normalise_name
+from .aggregate import add_up, aggregate, combine, normalise_name
 from .aisles import AISLES, MAX_REMEMBERED
 from .errors import ApiError
 from . import feedback
@@ -208,6 +208,24 @@ def _generate_list(store: Store, hh: str, data: dict) -> list[dict]:
     store.replace_items(hh, [i["id"] for i in remove], new_items)
     store.add_to_cook(hh, [r["id"] for r in recipes])  # they show under "To cook" until unticked
     return store.list_items(hh)
+
+
+def _add_item(store: Store, hh: str, data: dict) -> dict:
+    """Add an item by hand. If it's already on the list and not ticked, its quantity goes up instead."""
+    name = _text(data.get("name"), "Name", required=True)
+    added = {"name": name, "quantity": _quantity(data.get("quantity")), "unit": _text(data.get("unit"), "Unit")}
+    for _ in range(3):  # read again if someone else changes the item in between
+        items = store.list_items(hh, consistent=True)
+        matches = ((i, add_up(i, added)) for i in items if not i["checked"])
+        item, total = next((m for m in matches if m[1]), (None, None))
+        if not total:
+            break
+        updated = store.set_quantity(hh, item, total["quantity"], total["unit"])
+        if updated:
+            return updated
+    if len(items) >= MAX_LIST_ITEMS:
+        raise ApiError(409, "list_full", f"The list is full ({MAX_LIST_ITEMS} items). Clear some to add more.", max=MAX_LIST_ITEMS)
+    return store.add_item(hh, name, added["quantity"], added["unit"])
 
 
 def _set_aisle(store: Store, hh: str, data: dict) -> dict:
@@ -408,11 +426,7 @@ def route(event: dict, store: Store) -> dict:
     if route_key == "POST /list/generate":
         return _resp(200, _generate_list(store, hh, _body(event)))
     if route_key == "POST /list/items":
-        data = _body(event)
-        name = _text(data.get("name"), "Name", required=True)
-        if store.count_items(hh) >= MAX_LIST_ITEMS:
-            raise ApiError(409, "list_full", f"The list is full ({MAX_LIST_ITEMS} items). Clear some to add more.", max=MAX_LIST_ITEMS)
-        return _resp(201, store.add_item(hh, name, _quantity(data.get("quantity")), _text(data.get("unit"), "Unit")))
+        return _resp(201, _add_item(store, hh, _body(event)))
     if route_key == "PATCH /list/items/{id}":
         checked = _body(event).get("checked")
         if not isinstance(checked, bool):
