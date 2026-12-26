@@ -12,6 +12,26 @@ export const pl: Messages = {
   'signin.notApproved': 'To konto Google nie zostało zatwierdzone w Grub Grab.',
   'signin.accountDeleted': 'Twoje konto i jego dane zostały usunięte.',
 
+  'offline.connectOnce': 'Połącz się raz z internetem, aby wczytać listę.',
+  'offline.tryAgain': 'Spróbuj ponownie',
+  'offline.needsConnection': 'Do tego potrzebne jest połączenie. Spróbuj ponownie, gdy będzie zasięg.',
+  'offline.saved': 'Brak połączenia. Zmiany na liście są zapisywane w tym telefonie.',
+  'offline.waiting': {
+    one: 'Brak połączenia. {count} zmiana zostanie wysłana, gdy będzie zasięg.',
+    few: 'Brak połączenia. {count} zmiany zostaną wysłane, gdy będzie zasięg.',
+    many: 'Brak połączenia. {count} zmian zostanie wysłanych, gdy będzie zasięg.',
+    other: 'Brak połączenia. {count} zmiany zostanie wysłane, gdy będzie zasięg.',
+  },
+  'offline.found': 'Znaleziono w tym telefonie, dodane bez zasięgu: {names}',
+  'offline.takeOver': 'Dodaj do gospodarstwa',
+  'offline.discard': 'Odrzuć',
+  'offline.confirmSignOut': {
+    one: '{count} zmiana nie została jeszcze wysłana i przepadnie po wylogowaniu. Wylogować mimo to?',
+    few: '{count} zmiany nie zostały jeszcze wysłane i przepadną po wylogowaniu. Wylogować mimo to?',
+    many: '{count} zmian nie zostało jeszcze wysłanych i przepadnie po wylogowaniu. Wylogować mimo to?',
+    other: '{count} zmiany nie zostało jeszcze wysłane i przepadnie po wylogowaniu. Wylogować mimo to?',
+  },
+
   'tab.recipes': 'Przepisy',
   'tab.list': 'Lista',
   'tab.settings': 'Ustawienia',
@@ -205,6 +225,7 @@ export const pl: Messages = {
 
   'tags.suggested': 'mięso, kurczak, ryba, wegetariańskie, zupa, makaron, sałatka, szybkie',
 
+  'error.no_connection': 'Brak połączenia.',
   'error.unexpected': 'Coś poszło nie tak. Spróbuj ponownie.',
   'error.request_failed': 'Coś poszło nie tak ({status}). Spróbuj ponownie.',
   'error.bad_request': 'Coś poszło nie tak z tym żądaniem. Spróbuj ponownie.',

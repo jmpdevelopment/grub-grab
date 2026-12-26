@@ -31,6 +31,9 @@ export function prettyUnit(unit: string, qty: number | null): [string, number | 
   return [unit, qty]
 }
 
+/** The same for items that add up: name and unit family. */
+export const sameItemKey = (i: { name: string; unit?: string | null }) => `${normaliseName(i.name)}|${normaliseUnit(i.unit, null)[0]}`
+
 export type Aggregated = Omit<ListItem, 'id' | 'checked'>
 type Entry = { name?: string | null; quantity?: number | null; unit?: string | null; recipes?: string[]; aisle?: string }
 
@@ -42,7 +45,7 @@ export function combine(entries: Entry[]): Aggregated[] {
     const name = (e.name ?? '').trim()
     if (!name) continue
     const [unit, qty] = normaliseUnit(e.unit, e.quantity ?? null)
-    const key = `${normaliseName(name)}|${unit}`
+    const key = sameItemKey({ name, unit })
     const out = merged.get(key) ?? { name, quantity: null, unit, recipes: [] }
     if (qty !== null) out.quantity = (out.quantity ?? 0) + qty
     if (!out.aisle && e.aisle) out.aisle = e.aisle

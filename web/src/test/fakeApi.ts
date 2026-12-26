@@ -1,4 +1,5 @@
 // An in-memory stand-in for the Grub Grab HTTP API (the network boundary), plus Cognito's token endpoint.
+import { vi } from 'vitest'
 import { aggregate } from '../lib/aggregate'
 import type { AccessRequest, FeedbackBody, ListItem, Recipe } from '../types'
 import { CFG, fakeFetch, json, type Handler } from './fakes'
@@ -20,6 +21,8 @@ export interface ApiState {
   }
   requests: AccessRequest[]
   feedback: FeedbackBody[]
+  /** 'down': every request fails, as with no signal. 'hanging': none is ever answered, as with a very weak one. */
+  signal: 'up' | 'down' | 'hanging'
 }
 
 let n = 0
@@ -34,7 +37,8 @@ export function fakeApi(initial: Partial<ApiState> = {}, overrides: Record<strin
     household: { householdId: 'h1', inviteCode: 'ABCDEFGH23' },
     requests: [],
     feedback: [],
-    ...initial,
+    signal: 'up',
+    ...structuredClone(initial),
   }
   const itemId = (url: URL) => url.pathname.split('/').pop()!
   // Like the real API: data routes refuse until the user has started or joined a household.
@@ -92,18 +96,21 @@ export function fakeApi(initial: Partial<ApiState> = {}, overrides: Record<strin
     [`GET ${API}/recipes`]: needsHousehold(() => json(state.recipes)),
     [`GET ${API}/list`]: needsHousehold(() => json(state.items)),
     [`POST ${API}/list/generate`]: (_u, init) => {
-      const { recipeIds } = body(init)
-      state.items = aggregate(state.recipes.filter((r) => recipeIds.includes(r.id))).map((i) => ({ ...i, id: id(), checked: false }))
+      const { recipeIds, mode, seen } = body(init)
+      const gone = (i: ListItem) => mode === 'replace' && (!seen || seen.includes(i.id))
+      const made = aggregate(state.recipes.filter((r) => recipeIds.includes(r.id))).map((i) => ({ ...i, id: id(), checked: false }))
+      state.items = [...state.items.filter((i) => !gone(i)), ...made]
       state.household = { ...state.household, toCook: [...new Set([...(state.household.toCook ?? []), ...recipeIds])].sort() }
       return json(state.items)
     },
     [`POST ${API}/list/items`]: (_u, init) => {
-      const item = { ...body(init), id: id(), checked: false, recipes: [] }
-      state.items.push(item)
+      const added = body(init)
+      let item = state.items.find((i) => i.id === added.id) // the same request again
+      if (!item) state.items.push((item = { ...added, checked: false, recipes: [] } as ListItem))
       return json(item, 201)
     },
-    [`DELETE ${API}/list`]: () => {
-      state.items = []
+    [`POST ${API}/list/remove`]: (_u, init) => {
+      state.items = state.items.filter((i) => !body(init).ids.includes(i.id))
       return noContent()
     },
     ...overrides,
@@ -150,6 +157,12 @@ export function fakeApi(initial: Partial<ApiState> = {}, overrides: Record<strin
       },
     }),
   )
+  const answer = globalThis.fetch
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    if (state.signal === 'down') throw new TypeError('Failed to fetch')
+    if (state.signal === 'hanging') await new Promise(() => {})
+    return answer(...args)
+  })
   return { state, ...withIds }
 }
 

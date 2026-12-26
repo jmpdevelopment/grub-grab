@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CFG, fakeFetch, fakeLocation, json, jwt, saveTokens } from '../test/fakes'
-import { completeSignIn, currentEmail, forgetSession, getAccessToken, hasSession, SignInNotice, signIn, signOut } from './auth'
+import { completeSignIn, currentEmail, currentUser, forgetSession, getAccessToken, hasSession, SignInNotice, signIn, signOut } from './auth'
 
 const TOKEN_URL = 'POST https://auth.example.com/oauth2/token'
 const tokenResponse = (over = {}) =>
@@ -218,5 +218,16 @@ describe('currentEmail', () => {
     expect(currentEmail()).toBeNull()
     saveTokens({ idToken: 'not-a-jwt' })
     expect(currentEmail()).toBeNull()
+  })
+})
+
+describe('currentUser', () => {
+  it('tells accounts apart by their id, or their email if there is none', () => {
+    saveTokens({ idToken: jwt({ sub: 'u1', email: 'me@example.com' }) })
+    expect(currentUser()).toBe('u1')
+    saveTokens({ idToken: jwt({ email: 'me@example.com' }) })
+    expect(currentUser()).toBe('me@example.com')
+    forgetSession()
+    expect(currentUser()).toBe('')
   })
 })

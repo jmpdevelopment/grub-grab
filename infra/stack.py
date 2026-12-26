@@ -502,6 +502,7 @@ class GrubGrabStack(Stack):
             "/recipes/{id}": [apigw.HttpMethod.GET, apigw.HttpMethod.PUT, apigw.HttpMethod.DELETE],
             "/list": [apigw.HttpMethod.GET, apigw.HttpMethod.DELETE],
             "/list/generate": [apigw.HttpMethod.POST],
+            "/list/remove": [apigw.HttpMethod.POST],
             "/list/items": [apigw.HttpMethod.POST],
             "/list/items/{id}": [apigw.HttpMethod.PATCH, apigw.HttpMethod.DELETE],
             "/admin/requests": [apigw.HttpMethod.GET],

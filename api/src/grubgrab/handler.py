@@ -6,7 +6,9 @@ import base64
 import binascii
 import json
 import os
+import re
 import time
+import uuid
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
@@ -31,6 +33,7 @@ MAX_JOIN_ATTEMPTS_PER_HOUR = 5
 # Per-household caps: far above real use, low enough that one account can't run up a storage bill.
 MAX_RECIPES = 500
 MAX_LIST_ITEMS = 500
+MAX_ITEM_ID = 64
 ADMIN_GROUP = "admins"  # Cognito group; members approve sign-up requests
 DEFAULT_AI_MONTHLY_LIMIT = 20  # AI recipe imports per household per month (AI_MONTHLY_LIMIT overrides)
 
@@ -179,10 +182,29 @@ def _recipe_ids(data: dict) -> list[str]:
     return list(dict.fromkeys(ids))  # ignore duplicates
 
 
+def _request_id(data: dict) -> str:
+    """The app gives each list change its own id, so one sent again after a lost reply is made only once."""
+    if "id" not in data:  # versions of the app from before it did
+        return uuid.uuid4().hex
+    if not isinstance(data["id"], str) or not re.fullmatch(r"[0-9a-f]{32}", data["id"]):
+        raise ApiError(400, "bad_request", "id must be 32 hex digits")
+    return data["id"]
+
+
+def _item_ids(value) -> list[str]:
+    if not isinstance(value, list) or len(value) > MAX_LIST_ITEMS:
+        raise ApiError(400, "bad_request", f"Item ids must be a list of at most {MAX_LIST_ITEMS}")
+    if not all(isinstance(i, str) and 0 < len(i) <= MAX_ITEM_ID for i in value):
+        raise ApiError(400, "bad_request", "Item ids must be text")
+    return list(dict.fromkeys(value))  # ignore duplicates
+
+
 # ---- operations ------------------------------------------------------------------
 
 
 def _generate_list(store: Store, hh: str, data: dict) -> list[dict]:
+    """Make a list from recipes. "replace" starts a new one, but keeps items missing from `seen` (what was on the
+    person's list when they asked), so nothing someone else added meanwhile is lost. "append" keeps everything."""
     mode = data.get("mode", "replace")
     if mode not in ("replace", "append"):
         raise ApiError(400, "bad_request", "Mode must be 'replace' or 'append'")
@@ -193,18 +215,21 @@ def _generate_list(store: Store, hh: str, data: dict) -> list[dict]:
             raise ApiError(404, "recipe_not_found", f"Recipe {rid} not found")
         recipes.append(recipe)
 
+    request_id = _request_id(data)
+    seen = _item_ids(data["seen"]) if "seen" in data else None
+
     current = store.list_items(hh)
-    if mode == "replace":
-        remove, kept = current, 0
-        new_items = aggregate(recipes)
-    else:
-        # Fold the new ingredients into what's still unticked; ticked items are left alone.
-        remove = [i for i in current if not i.get("checked")]
-        kept = len(current) - len(remove)
-        new_items = combine(remove + aggregate(recipes))
+    dropped = [i for i in current if mode == "replace" and (seen is None or i["id"] in seen)]
+    # Fold the new ingredients into what's still unticked; ticked items are left alone.
+    folded = [i for i in current if i not in dropped and not i.get("checked")]
+    remove = dropped + folded
+    kept = len(current) - len(remove)
+    new_items = combine(folded + aggregate(recipes))
     # Check the size before writing anything, so an oversized request costs nothing.
     if kept + len(new_items) > MAX_LIST_ITEMS:
         raise ApiError(409, "list_too_long", f"That would make the list longer than {MAX_LIST_ITEMS} items", max=MAX_LIST_ITEMS)
+    if not store.claim_change(hh, request_id):
+        return store.list_items(hh)  # made already: this is the same request again
     store.replace_items(hh, [i["id"] for i in remove], new_items)
     store.add_to_cook(hh, [r["id"] for r in recipes])  # they show under "To cook" until unticked
     return store.list_items(hh)
@@ -214,18 +239,25 @@ def _add_item(store: Store, hh: str, data: dict) -> dict:
     """Add an item by hand. If it's already on the list and not ticked, its quantity goes up instead."""
     name = _text(data.get("name"), "Name", required=True)
     added = {"name": name, "quantity": _quantity(data.get("quantity")), "unit": _text(data.get("unit"), "Unit")}
+    request_id = _request_id(data)
     for _ in range(3):  # read again if someone else changes the item in between
+        done = store.item_added_by(hh, request_id)
+        if done:
+            return {**added, "checked": False, "recipes": [], **done}
         items = store.list_items(hh, consistent=True)
         matches = ((i, add_up(i, added)) for i in items if not i["checked"])
         item, total = next((m for m in matches if m[1]), (None, None))
         if not total:
             break
-        updated = store.set_quantity(hh, item, total["quantity"], total["unit"])
+        updated = store.set_quantity(hh, item, total["quantity"], total["unit"], request_id)
         if updated:
             return updated
     if len(items) >= MAX_LIST_ITEMS:
         raise ApiError(409, "list_full", f"The list is full ({MAX_LIST_ITEMS} items). Clear some to add more.", max=MAX_LIST_ITEMS)
-    return store.add_item(hh, name, added["quantity"], added["unit"])
+    item = store.add_item(hh, name, added["quantity"], added["unit"], request_id=request_id)
+    if not item:
+        raise ApiError(503, "unexpected", "The list is changing right now. Please try again.")
+    return item
 
 
 def _set_aisle(store: Store, hh: str, data: dict) -> dict:
@@ -427,6 +459,12 @@ def route(event: dict, store: Store) -> dict:
         return _resp(200, _generate_list(store, hh, _body(event)))
     if route_key == "POST /list/items":
         return _resp(201, _add_item(store, hh, _body(event)))
+    if route_key == "POST /list/remove":
+        ids = _item_ids(_body(event).get("ids"))
+        if not ids:
+            raise ApiError(400, "bad_request", "Pick at least one item")
+        store.replace_items(hh, ids, [])
+        return _resp(204)
     if route_key == "PATCH /list/items/{id}":
         checked = _body(event).get("checked")
         if not isinstance(checked, bool):

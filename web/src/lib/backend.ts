@@ -1,10 +1,12 @@
 import { AppError } from '../i18n/errors'
-import type { AccessRequest, Backend, FeedbackBody, Household, ImportedRecipe, ListItem, Recipe, RecipeInput } from '../types'
-import { addUp, aggregate, combine } from './aggregate'
+import type { AccessRequest, Backend, FeedbackBody, Household, ImportedRecipe, ListItem, NewItem, Recipe, RecipeInput } from '../types'
 import { aisleKey } from './aisles'
 import { getAccessToken } from './auth'
 import type { AppConfig } from './config'
+import { giveUpAfter, send } from './connection'
 import { record, routeOf } from './journey'
+import { addToList, alsoToCook, makeList, without } from './listRules'
+import { save } from './saved'
 
 export class AuthRequiredError extends Error {
   name = 'AuthRequiredError'
@@ -12,6 +14,14 @@ export class AuthRequiredError extends Error {
 
 /** The import job an error came from, if any (so a problem report can include it). */
 export const jobIdOf = (error: unknown): string | undefined => (error as { jobId?: string } | null)?.jobId
+
+/** Did the server understand the request and say no? (Rather than having a problem, or being too busy.) */
+export const isRefusal = (error: unknown) => {
+  const status = (error as { status?: number } | null)?.status ?? 0
+  return status >= 400 && status < 500 && status !== 429
+}
+
+export const uid = () => crypto.randomUUID().replace(/-/g, '')
 
 const withJob = <E extends Error>(error: E, jobId: string) => Object.assign(error, { jobId })
 
@@ -21,6 +31,9 @@ export interface ImportTiming {
   timeoutMs: number
 }
 const IMPORT_TIMING: ImportTiming = { pollMs: 2000, timeoutMs: 250_000 } // a little past the worker's 240 s
+/** How long to wait for loading and for list changes. Those are safe to send again; for anything else (saving a
+ * recipe, say) we can't tell whether it went through, so that's left to the browser. */
+export const ANSWER_TIMEOUT_MS = 10_000
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 type ImportJob =
@@ -40,17 +53,24 @@ export class CloudBackend implements Backend {
     this.timing = timing
   }
 
-  private async req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private req<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const repeatable = method === 'GET' || path.startsWith('/list') || path.startsWith('/household/aisles') || path.startsWith('/household/to-cook')
+    if (!repeatable) return this.request(method, path, body)
+    return giveUpAfter(ANSWER_TIMEOUT_MS, (signal) => this.request(method, path, body, signal))
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const token = await getAccessToken(this.cfg)
     if (!token) throw new AuthRequiredError('Please sign in')
     const started = Date.now()
     const step = { type: 'api' as const, route: `${method} ${routeOf(path)}` }
     let res: Response
     try {
-      res = await fetch(`${this.cfg.apiUrl.replace(/\/$/, '')}${path}`, {
+      res = await send(`${this.cfg.apiUrl.replace(/\/$/, '')}${path}`, {
         method,
         headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
+        signal,
       })
     } catch (e) {
       record({ ...step, status: 0, ms: Date.now() - started }) // no connection
@@ -62,9 +82,12 @@ export class CloudBackend implements Backend {
     if (!res.ok) {
       // The API sends a message code (shown in the person's language) with its English text.
       const err = await res.json().catch(() => ({}))
-      if (err.code) throw new AppError(err.code, err.params ?? {}, err.error)
-      if (err.error) throw new Error(err.error)
-      throw new AppError('request_failed', { status: res.status }, `Request failed (${res.status})`)
+      const error = err.code
+        ? new AppError(err.code, err.params ?? {}, err.error)
+        : err.error
+          ? new Error(err.error)
+          : new AppError('request_failed', { status: res.status }, `Request failed (${res.status})`)
+      throw Object.assign(error, { status: res.status })
     }
     return (res.status === 204 ? undefined : await res.json()) as T
   }
@@ -113,27 +136,26 @@ export class CloudBackend implements Backend {
   updateRecipe = (id: string, r: RecipeInput) => this.req<Recipe>('PUT', `/recipes/${id}`, r)
   deleteRecipe = (id: string) => this.req<void>('DELETE', `/recipes/${id}`)
   getList = () => this.req<ListItem[]>('GET', '/list')
-  generateList = (recipeIds: string[], mode: 'replace' | 'append') =>
-    this.req<ListItem[]>('POST', '/list/generate', { recipeIds, mode })
-  addItem = (item: Pick<ListItem, 'name' | 'quantity' | 'unit'>) => this.req<ListItem>('POST', '/list/items', item)
+  generateList = (recipeIds: string[], mode: 'replace' | 'append', id: string, seen: string[]) =>
+    this.req<ListItem[]>('POST', '/list/generate', { recipeIds, mode, id, seen })
+  addItem = (item: NewItem, id: string) => this.req<ListItem>('POST', '/list/items', { ...item, id })
   setChecked = (id: string, checked: boolean) => this.req<ListItem>('PATCH', `/list/items/${id}`, { checked })
   deleteItem = (id: string) => this.req<void>('DELETE', `/list/items/${id}`)
-  clearList = (onlyChecked: boolean) => this.req<void>('DELETE', `/list${onlyChecked ? '?checked=true' : ''}`)
+  removeItems = (ids: string[]) => this.req<void>('POST', '/list/remove', { ids })
 }
 
 // ---------------------------------------------------------------------------
 // Local: everything in localStorage. Used when no /config.json is deployed,
 // so the app is usable straight from `npm run dev`.
 // ---------------------------------------------------------------------------
-const KEY = 'gg.local'
-interface LocalData {
+export const LOCAL_KEY = 'gg.local'
+export interface LocalData {
   recipes: Recipe[]
   items: ListItem[]
   aisles: Record<string, string>
   toCook: string[]
 }
 
-const uid = () => crypto.randomUUID().replace(/-/g, '')
 const sortItems = (items: ListItem[]) =>
   [...items].sort((a, b) => Number(a.checked) - Number(b.checked) || a.name.localeCompare(b.name))
 
@@ -143,7 +165,7 @@ export class LocalBackend implements Backend {
   private load(): LocalData {
     let data: Partial<LocalData> | null = null
     try {
-      data = JSON.parse(localStorage.getItem(KEY) ?? 'null')
+      data = JSON.parse(localStorage.getItem(LOCAL_KEY) ?? 'null')
     } catch {
       // Corrupt storage: start fresh rather than crash.
     }
@@ -155,7 +177,7 @@ export class LocalBackend implements Backend {
     }
   }
   private save(d: LocalData) {
-    localStorage.setItem(KEY, JSON.stringify(d))
+    localStorage.setItem(LOCAL_KEY, JSON.stringify(d))
   }
 
   async me(): Promise<Household> {
@@ -189,7 +211,7 @@ export class LocalBackend implements Backend {
     throw new AppError('cloud_only', {}, 'Sharing needs the cloud version — see the README to deploy.')
   }
   async deleteAccount(): Promise<void> {
-    localStorage.removeItem(KEY)
+    save(LOCAL_KEY, null)
   }
   async sendFeedback(): Promise<void> {} // local mode: no server to send it to
   async importRecipe(): Promise<ImportedRecipe> {
@@ -237,29 +259,16 @@ export class LocalBackend implements Backend {
       if (!recipe) throw new AppError('recipe_not_found', {}, `Recipe ${id} not found`)
       return recipe
     })
-    // Same rules as the API: replace drops everything; append folds into unticked items only.
-    const ticked = mode === 'append' ? d.items.filter((i) => i.checked) : []
-    const unticked = mode === 'append' ? d.items.filter((i) => !i.checked) : []
-    const fresh = combine([...unticked, ...aggregate(recipes)]).map((i) => ({ ...i, id: uid(), checked: false }))
-    d.items = [...ticked, ...fresh]
-    d.toCook = [...new Set([...d.toCook, ...recipes.map((r) => r.id)])].sort() // as the API does
+    d.items = makeList(d.items, recipes, mode, uid)
+    d.toCook = alsoToCook(d.toCook, recipes.map((r) => r.id)) // as the API does
     this.save(d)
     return sortItems(d.items)
   }
-  async addItem(item: Pick<ListItem, 'name' | 'quantity' | 'unit'>) {
+  async addItem(added: NewItem, id = uid()) {
     const d = this.load()
-    // Already on the list and not ticked: its quantity goes up instead, as the API does.
-    for (const listed of d.items.filter((i) => !i.checked)) {
-      const total = addUp(listed, item)
-      if (!total) continue
-      Object.assign(listed, { quantity: total.quantity, unit: total.unit })
-      this.save(d)
-      return listed
-    }
-    const li = { ...item, id: uid(), checked: false, recipes: [] }
-    d.items.push(li)
-    this.save(d)
-    return li
+    const { item } = addToList(d.items, added, id)
+    this.save({ ...d, items: [...without(d.items, item.id), item] })
+    return item
   }
   async setChecked(id: string, checked: boolean) {
     const d = this.load()
@@ -274,9 +283,8 @@ export class LocalBackend implements Backend {
     d.items = d.items.filter((i) => i.id !== id)
     this.save(d)
   }
-  async clearList(onlyChecked: boolean) {
+  async removeItems(ids: string[]) {
     const d = this.load()
-    d.items = onlyChecked ? d.items.filter((i) => !i.checked) : []
-    this.save(d)
+    this.save({ ...d, items: d.items.filter((i) => !ids.includes(i.id)) })
   }
 }

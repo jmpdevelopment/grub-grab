@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CFG, fakeFetch, json, saveTokens } from '../test/fakes'
 import type { RecipeInput } from '../types'
-import { AuthRequiredError, CloudBackend, jobIdOf, LocalBackend } from './backend'
+import { ANSWER_TIMEOUT_MS, AuthRequiredError, CloudBackend, jobIdOf, LocalBackend } from './backend'
 import { journey } from './journey'
 
 const API = 'https://api.example.com'
@@ -55,7 +55,7 @@ describe('CloudBackend', () => {
       [`POST ${API}/list/items`]: ok({ id: 'i1' }),
       [`PATCH ${API}/list/items/i1`]: ok({ id: 'i1', checked: true }),
       [`DELETE ${API}/list/items/i1`]: () => new Response(null, { status: 204 }),
-      [`DELETE ${API}/list`]: () => new Response(null, { status: 204 }),
+      [`POST ${API}/list/remove`]: () => new Response(null, { status: 204 }),
     })
     const b = new CloudBackend(CFG)
 
@@ -79,12 +79,11 @@ describe('CloudBackend', () => {
     await b.updateRecipe('r1', CURRY)
     expect(await b.deleteRecipe('r1')).toBeUndefined()
     await b.getList()
-    await b.generateList(['r1'], 'append')
-    await b.addItem({ name: 'Milk', quantity: 1, unit: 'l' })
+    await b.generateList(['r1'], 'append', 'op1', ['i0'])
+    await b.addItem({ name: 'Milk', quantity: 1, unit: 'l' }, 'op2')
     await b.setChecked('i1', true)
     await b.deleteItem('i1')
-    await b.clearList(false)
-    await b.clearList(true)
+    expect(await b.removeItems(['i2', 'i3'])).toBeUndefined()
 
     expect(calls.map((c) => `${c.method} ${c.url.pathname}${c.url.search}`)).toEqual([
       'GET /me',
@@ -111,14 +110,15 @@ describe('CloudBackend', () => {
       'POST /list/items',
       'PATCH /list/items/i1',
       'DELETE /list/items/i1',
-      'DELETE /list',
-      'DELETE /list?checked=true',
+      'POST /list/remove',
     ])
     expect(calls.every((c) => c.headers.authorization === 'Bearer tok')).toBe(true)
     const body = (path: string) => calls.find((c) => `${c.method} ${c.url.pathname}${c.url.search}` === path)!
     expect(body('POST /household/join').body).toEqual({ code: 'xyz234' })
     expect(body('POST /recipes/import').body).toEqual({ link: 'https://e.com' }) // the server uses the household's recipe language
-    expect(body('POST /list/generate').body).toEqual({ recipeIds: ['r1'], mode: 'append' })
+    expect(body('POST /list/generate').body).toEqual({ recipeIds: ['r1'], mode: 'append', id: 'op1', seen: ['i0'] })
+    expect(body('POST /list/items').body).toEqual({ name: 'Milk', quantity: 1, unit: 'l', id: 'op2' })
+    expect(body('POST /list/remove').body).toEqual({ ids: ['i2', 'i3'] })
     expect(body('PATCH /list/items/i1').body).toEqual({ checked: true })
     expect(body('GET /me').headers['content-type']).toBeUndefined()
     expect(body('POST /household').body).toEqual({ language: 'en' })
@@ -152,6 +152,25 @@ describe('CloudBackend', () => {
     saveTokens()
     fakeFetch({ [`POST ${API}/household/join`]: () => json({ error: 'Invite code not found' }, 404) })
     await expect(new CloudBackend(CFG).joinHousehold('NOPE')).rejects.toThrow('Invite code not found')
+  })
+
+  it('gives up on loading and list changes nobody answers, but never on what may not be sent twice', async () => {
+    vi.useFakeTimers()
+    try {
+      saveTokens({ expiresAt: Date.now() + 3_600_000 })
+      const never = () => new Promise<Response>(() => {})
+      fakeFetch({ [`GET ${API}/list`]: never, [`POST ${API}/list/items`]: never, [`POST ${API}/recipes`]: never })
+      const b = new CloudBackend(CFG)
+      const list = expect(b.getList()).rejects.toMatchObject({ code: 'no_connection' })
+      const add = expect(b.addItem({ name: 'Milk', quantity: 1, unit: 'l' }, 'op1')).rejects.toMatchObject({ code: 'no_connection' })
+      const settled = vi.fn()
+      b.createRecipe(PASTA).then(settled, settled)
+      await vi.advanceTimersByTimeAsync(ANSWER_TIMEOUT_MS * 3)
+      await Promise.all([list, add])
+      expect(settled).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('falls back to the status code when the error body is not JSON', async () => {
@@ -343,14 +362,15 @@ describe('LocalBackend', () => {
     expect((await b.getList()).map((i) => i.name)).toEqual(['Eggs', 'Milk'])
     await expect(b.setChecked('nope', true)).rejects.toThrow('Item not found')
 
-    await b.clearList(true)
+    await b.removeItems([milk.id])
     expect((await b.getList()).map((i) => i.id)).toEqual([eggs.id])
 
     await b.deleteItem(eggs.id)
     expect(await b.getList()).toEqual([])
 
-    await b.addItem({ name: 'Bread', quantity: null, unit: '' })
-    await b.clearList(false)
+    const bread = await b.addItem({ name: 'Bread', quantity: null, unit: '' })
+    const tea = await b.addItem({ name: 'Tea', quantity: null, unit: '' })
+    await b.removeItems([bread.id, tea.id])
     expect(await b.getList()).toEqual([])
   })
 })

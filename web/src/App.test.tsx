@@ -372,7 +372,7 @@ describe('cloud mode', () => {
       saveTokens({ idToken: jwt({ email: 'me@example.com' }), expiresAt: Date.now() - 1 })
       fakeApi({}, { [`POST ${CFG.cognitoDomain}/oauth2/token`]: () => Promise.reject(new TypeError('Failed to fetch')) })
       await renderApp()
-      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to fetch')
+      expect(await screen.findByRole('alert')).toHaveTextContent('No connection.')
       expect(screen.queryByRole('button', { name: 'Continue with Google' })).not.toBeInTheDocument()
       expect(localStorage.getItem('gg.tokens')).not.toBeNull() // still signed in for when the signal is back
     })
@@ -744,7 +744,7 @@ describe('cloud mode', () => {
 
       it('clear', async () => {
         vi.spyOn(window, 'confirm').mockReturnValue(true)
-        const user = await openList({ [`DELETE ${CFG.apiUrl}list`]: fail() })
+        const user = await openList({ [`DELETE ${CFG.apiUrl}list/items/:id`]: fail(), [`POST ${CFG.apiUrl}list/remove`]: fail() })
         await user.click(screen.getByRole('button', { name: 'Clear ticked' }))
         await screen.findByRole('alert')
         expect(screen.getByText('Rice')).toBeInTheDocument()
@@ -914,14 +914,14 @@ describe('cloud mode', () => {
           expect(rows()).toEqual([])
         })
 
-        it('an item whose removal failed is listed once, even if a refresh brought it back already', async () => {
+        it('an item being removed stays gone through a refresh, and is listed once if the removal fails', async () => {
           const del = held()
           const { user } = await openList([MILK], {
             [`DELETE ${CFG.apiUrl}list/items/:id`]: () => del.answer(json({ error: 'down' }, 500)),
           })
           await user.click(screen.getByRole('button', { name: 'Remove Milk' }))
           await user.click(screen.getByRole('button', { name: 'Refresh' }))
-          await waitFor(() => expect(rows()).toHaveLength(1))
+          expect(rows()).toEqual([])
           await del.release()
           await screen.findByRole('alert')
           expect(rows()).toHaveLength(1)

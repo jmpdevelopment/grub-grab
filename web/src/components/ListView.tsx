@@ -2,15 +2,15 @@ import { useState } from 'react'
 import { useI18n } from '../i18n'
 import { formatQty, listAsText, parseIngredientLine } from '../lib/aggregate'
 import { AISLES, aisleOf, byAisle, type Aisle, type RememberedAisles } from '../lib/aisles'
-import type { ListItem } from '../types'
+import type { ListItem, NewItem } from '../types'
 import { LoadingCards } from './LoadingCards'
 
 interface Props {
   items: ListItem[]
   onToggle: (item: ListItem) => void
-  onAdd: (item: Pick<ListItem, 'name' | 'quantity' | 'unit'>) => Promise<void>
+  onAdd: (item: NewItem) => void
   onDelete: (item: ListItem) => void
-  onClear: (onlyChecked: boolean) => Promise<void>
+  onClear: (onlyChecked: boolean) => void
   onRefresh: () => void
   /** True until the first load has arrived: show placeholders, not "Your list is empty". */
   loading?: boolean
@@ -36,12 +36,12 @@ export function ListView({ items, onToggle, onAdd, onDelete, onClear, onRefresh,
     setTimeout(() => setToast(null), 1800)
   }
 
-  const add = async (e: React.FormEvent) => {
+  const add = (e: React.FormEvent) => {
     e.preventDefault()
     const parsed = parseIngredientLine(draft)
     if (!parsed) return
     setDraft('')
-    await onAdd(parsed)
+    onAdd(parsed)
   }
 
   const copy = async () => {
