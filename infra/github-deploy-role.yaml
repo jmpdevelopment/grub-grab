@@ -1,0 +1,53 @@
+# The AWS role GitHub Actions uses to deploy production. Create it once, by hand (see README: "Deploy from GitHub").
+# GitHub proves which repository and environment a job runs in, so no AWS keys are stored there.
+Parameters:
+  GitHubSubject:
+    Type: String
+    Description: >-
+      The only GitHub job identity that may use this role: owner@ownerId/repo@repoId and its environment.
+    Default: repo:jmpdevelopment@16418749/grub-grab@1449818783:environment:production
+  ExistingProviderArn:
+    Type: String
+    Description: Set this if the account already has an identity provider for token.actions.githubusercontent.com.
+    Default: ""
+
+Conditions:
+  CreateProvider: !Equals [!Ref ExistingProviderArn, ""]
+
+Resources:
+  GitHubProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Deploys Grub Grab from GitHub Actions
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRoleWithWebIdentity
+            Principal:
+              Federated: !If [CreateProvider, !Ref GitHubProvider, !Ref ExistingProviderArn]
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GitHubSubject
+      Policies:
+        - PolicyName: DeployThroughCdk
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # The roles `cdk bootstrap` made. They do the deploying; this role has no other access.
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/cdk-*-${AWS::AccountId}-*
+
+Outputs:
+  RoleArn:
+    Description: Save this as the AWS_DEPLOY_ROLE_ARN secret of GitHub's production environment
+    Value: !GetAtt DeployRole.Arn
