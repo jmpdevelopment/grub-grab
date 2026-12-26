@@ -22,7 +22,7 @@ npm install
 npm run dev
 ```
 
-With no `config.json` present, the app runs in **local mode** and keeps everything in the browser's storage. To try it on your phone, run `npm run dev -- --host` and open the printed network URL while on the same Wi-Fi.
+With no `config.json` present, the app runs in **local mode** and keeps everything in the browser's storage. To try it on your phone, run `npm run dev -- --host` and open the printed network URL while on the same Wi-Fi. That opens the development server to everyone on the network, so only do it on one you trust.
 
 ## Deploy to AWS
 
@@ -50,9 +50,8 @@ After deploying, the `GoogleRedirectUri` output shows the exact redirect URI to 
 
 ```bash
 # one-off
-npm install -g aws-cdk
-pip install -r infra/requirements.txt
-(cd infra && cdk bootstrap)    # once; covers every region the app uses
+pip install --require-hashes -r infra/requirements.lock.txt
+(cd infra && npm ci --ignore-scripts && npx cdk bootstrap)    # once; covers every region the app uses
 
 # each deploy
 ./deploy.sh
@@ -61,6 +60,8 @@ pip install -r infra/requirements.txt
 ### Deploy from GitHub
 
 After every merge to `main`, the `deploy` job in `.github/workflows/ci.yml` waits until the checks pass and you approve it, then runs `./deploy.sh`. To approve, open the run under **Actions** and choose **Review deployments**. Approve the newest run: older ones refuse to deploy, so they can't put an old version live. `./deploy.sh` still works by hand.
+
+The website is built in the `web` job, which has no AWS access, and the `deploy` job gets the finished files. What does run with AWS access is locked: the CDK packages in `infra/requirements.lock.txt` (with checksums), the CDK command line in `infra/package-lock.json`, and every action by its commit. To update the CDK packages, run `infra/update-lock.sh`, check the diff and commit it.
 
 Set it up once, **before** the job first runs, in this order. You need the AWS CLI and the [GitHub CLI](https://cli.github.com), signed in as the repository's admin, and a machine whose `infra/settings.local.json` is the one you deploy with.
 
@@ -133,7 +134,7 @@ Without one, the app is served from its CloudFront URL (`https://dxxxx.cloudfron
 "hostedZoneId": "Z0123456789ABCDEFGHIJ"
 ```
 
-Find the zone ID with `aws route53 list-hosted-zones`. The deploy then adds a `GrubGrabCert` stack in `us-east-1` (CloudFront only accepts certificates from there), validated through DNS, plus A/AAAA records pointing the domain at CloudFront. Sign-in and the API's CORS use the custom domain only. Bootstrap `us-east-1` too: `(cd infra && cdk bootstrap)` does both regions. The Google OAuth client doesn't change, because sign-in still goes through the Cognito domain.
+Find the zone ID with `aws route53 list-hosted-zones`. The deploy then adds a `GrubGrabCert` stack in `us-east-1` (CloudFront only accepts certificates from there), validated through DNS, plus A/AAAA records pointing the domain at CloudFront. Sign-in and the API's CORS use the custom domain only. Bootstrap `us-east-1` too: `(cd infra && npx cdk bootstrap)` does both regions. The Google OAuth client doesn't change, because sign-in still goes through the Cognito domain.
 
 Changing the domain later is safe for your data, but home-screen installs are tied to the address, so they need re-adding from the new one.
 
@@ -239,11 +240,12 @@ Every route needs a Cognito access token (`Authorization: Bearer …`) and is sc
 - Invite codes are 10 characters (about 50 bits), with a per-user limit on join attempts and a way to rotate the code.
 - The API is throttled to 10 requests/second (bursts of 20) to cap cost if an account is abused.
 - CloudFront sends a strict Content-Security-Policy (no inline scripts, `frame-ancestors 'none'`), HSTS, `X-Frame-Options: DENY`, `nosniff` and a referrer policy.
-- Sign-in is Google only: no passwords are stored, and self-service email sign-up is switched off. The Google client secret is read from Secrets Manager at deploy time.
+- Sign-in is Google only: no passwords are stored, and self-service email sign-up and Cognito's password sign-in are switched off. The Google client secret is read from Secrets Manager at deploy time.
 - New accounts need an admin's approval (see *Sign-up approval*); until then a sign-in is refused before any account or token exists. Signing out revokes the session on the server, so a copied refresh token stops working.
 - Anyone can delete their account in Settings. For that one action the API may call Cognito's `AdminDeleteUser` on its own user pool, and the username always comes from the caller's verified token. Nothing in the app can add anyone to the `admins` group.
 - Spend caps (database throughput, function concurrency, per-household limits) bound what even an approved account can cost, and the monthly budget alert flags anything unusual. A list request that would exceed the limit is refused before anything is written.
 - API access logs (no request bodies or tokens) and Lambda logs are kept for 90 days.
+- Deploys run locked tools only, and the website is built without AWS access (see *Deploy from GitHub*).
 - `infra/tests` asserts all of the above against the synthesised template.
 
 ## Development
@@ -251,7 +253,7 @@ Every route needs a Cognito access token (`Authorization: Bearer …`) and is sc
 ```bash
 cd api && pip install -r requirements-dev.txt && python -m pyflakes src tests && pytest
 cd web && npm run build && npm run lint
-cd infra && pytest -q tests && cdk synth -c googleClientId=dummy
+cd infra && npm ci --ignore-scripts && pytest -q tests && npx cdk synth -c googleClientId=dummy
 ```
 
 The Lambda functions get exactly the packages in `api/requirements.lock.txt` (pinned, with checksums). After changing `api/requirements.txt`, run `api/update-lock.sh`, check the diff and commit both.
