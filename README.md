@@ -58,6 +58,47 @@ pip install -r infra/requirements.txt
 ./deploy.sh
 ```
 
+### Deploy from GitHub
+
+After every merge to `main`, the `deploy` job in `.github/workflows/ci.yml` waits until the checks pass and you approve it, then runs `./deploy.sh`. To approve, open the run under **Actions** and choose **Review deployments**. Approve the newest run: older ones refuse to deploy, so they can't put an old version live. `./deploy.sh` still works by hand.
+
+Set it up once, **before** the job first runs, in this order. You need the AWS CLI and the [GitHub CLI](https://cli.github.com), signed in as the repository's admin, and a machine whose `infra/settings.local.json` is the one you deploy with.
+
+1. **Check your settings.** The job needs every setting in `infra/settings.local.example.json` to be there, even if it's empty, because leaving one out can remove something from production (without `domainName`, the site loses its domain). This prints what's missing:
+   ```bash
+   python3 infra/check_settings.py infra/settings.local.json
+   ```
+2. **Create the AWS role.** Only this repository's `production` environment can use it, and no AWS keys are stored in GitHub. It works through the roles `cdk bootstrap` made, which can change anything in the account, so treat approving a deploy like running it yourself.
+   ```bash
+   aws cloudformation deploy --region eu-west-2 --stack-name GrubGrabGitHubDeploy \
+     --template-file infra/github-deploy-role.yaml --capabilities CAPABILITY_IAM
+   ```
+   If it says the identity provider already exists, delete the failed stack and add `--parameter-overrides ExistingProviderArn=<its ARN>` (find it with `aws iam list-open-id-connect-providers`). In a fork, also set `GitHubSubject`.
+3. **Create the `production` environment**, which only deploys `main` and waits for your approval:
+   ```bash
+   gh api -X PUT 'repos/{owner}/{repo}/environments/production' --input - <<JSON
+   {"reviewers": [{"type": "User", "id": $(gh api user --jq .id)}], "prevent_self_review": false,
+    "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+   JSON
+   gh api -X POST 'repos/{owner}/{repo}/environments/production/deployment-branch-policies' -f name=main
+   ```
+4. **Give it the role and your settings:**
+   ```bash
+   aws cloudformation describe-stacks --region eu-west-2 --stack-name GrubGrabGitHubDeploy \
+     --query 'Stacks[0].Outputs[0].OutputValue' --output text | gh secret set AWS_DEPLOY_ROLE_ARN --env production
+   gh secret set PRODUCTION_SETTINGS --env production < infra/settings.local.json
+   ```
+   When you change `settings.local.json`, run the second command again, or the next deploy from GitHub puts the old settings back.
+5. **Protect `main`**, so changes arrive through a pull request with passing checks:
+   ```bash
+   gh api -X PUT 'repos/{owner}/{repo}/branches/main/protection' --input - <<'JSON'
+   {"required_status_checks": {"strict": false, "contexts": ["api", "web", "infra"]}, "enforce_admins": true,
+    "required_pull_request_reviews": {"required_approving_review_count": 0}, "restrictions": null}
+   JSON
+   ```
+
+The repository is public, so its Actions logs are too. The job hides your account ID, domains, email addresses and other private settings in them.
+
 ### Fill from link: AI recipe import (optional)
 
 In the recipe editor, **✨ Fill from link** reads a recipe page with AI and fills in the title, servings, ingredients (translated into English, with units the shopping list can add up) and a few tags, preferring the tags the household already uses. It only fills the form: you check it and tap **Save**. Reading a page can take longer than an API request is allowed to (30 s), so the API starts a background worker (up to 200 s, two at a time, never retried) and the app checks on it every 2 seconds. Each household gets `aiMonthlyLimit` imports a month (default 20); the attempt is counted before the AI is called, so failures count too.
